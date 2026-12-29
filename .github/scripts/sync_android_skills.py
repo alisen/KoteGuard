@@ -13,65 +13,29 @@ Exit codes:
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
 import sys
 import urllib.request
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 REPO_OWNER = "android"
 REPO_NAME = "skills"
-API_BASE = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/contents"
-
-# KoteGuard maps official leaf-directory names → our bundled *.skill.md filenames.
-# If the leaf name already matches what we want, no entry is needed.
-# Add entries here when Google renames directories or we want a friendlier alias.
-NAME_MAP: dict[str, str] = {
-    "agp-9-upgrade": "agp9",
-    "navigation-3": "navigation3",
-    "migrate-xml-views-to-jetpack-compose": "compose-migration",
-    "edge-to-edge": "edge-to-edge",
-    "r8-analyzer": "r8-analyzer",
-    "play-billing-library-version-upgrade": "play-billing",
-}
-
-# Destination: bundled skills directory inside KoteGuard repo
-REPO_ROOT = Path(__file__).parent.parent.parent
+# Destination: bundled skills directory inside KoteGuard repo.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEST_DIR = REPO_ROOT / "templates" / "android-skills"
 PACKAGE_DIR = REPO_ROOT / "src" / "koteguard" / "templates" / "android-skills"
 
-
-def _api_get(path: str) -> list[dict]:
-    url = f"{API_BASE}/{quote(path, safe='/')}".rstrip("/")
-    token = os.environ.get("GITHUB_TOKEN")
-    headers: dict[str, str] = {"User-Agent": "KoteGuard/sync-android-skills"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read())
+# The scheduled job does not install KoteGuard. Reuse its stdlib-only helper
+# from the checked-out source so CI and the CLI cannot diverge.
+sys.path.insert(0, str(REPO_ROOT / "src"))
+from koteguard.android_skills import NAME_MAP, discover_skill_files
 
 
-def _find_skill_files(path: str = "", depth: int = 0) -> list[tuple[str, str]]:
-    """Recursively return [(leaf_dir_name, download_url), …] for every SKILL.md."""
-    if depth > 5:
-        raise ValueError(f"Unexpected upstream directory depth: {path}")
-    items = _api_get(path)
-    if not isinstance(items, list):
-        raise ValueError(f"Unexpected GitHub listing at {path or '/'}")
-    found = []
-    for item in items:
-        if item["name"].startswith("."):
-            continue
-        if item["type"] == "file" and item["name"] == "SKILL.md":
-            leaf = path.split("/")[-1] if path else "unknown"
-            found.append((leaf, item["download_url"]))
-        elif item["type"] == "dir":
-            found.extend(_find_skill_files(item["path"], depth + 1))
-    return found
+def _find_skill_files() -> list[tuple[str, str]]:
+    return discover_skill_files(token=os.environ.get("GITHUB_TOKEN"))
 
 
 def _download(url: str) -> str:
@@ -108,7 +72,7 @@ def main() -> None:
             friendly_name = NAME_MAP.get(leaf_name, leaf_name)
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", friendly_name):
                 raise ValueError(f"Unexpected skill name: {friendly_name!r}")
-            if friendly_name in downloads:
+            if friendly_name.casefold() in {key.casefold() for key in downloads}:
                 raise ValueError(f"Duplicate skill name: {friendly_name!r}")
             content = _download(download_url)
             if not content.startswith("---"):

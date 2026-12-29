@@ -1100,45 +1100,16 @@ def android_update(
 
     All guides must download successfully before any cache file is changed.
     """
-    import json
     import os
     import re
     import tempfile
     import urllib.request
-    from urllib.parse import quote, urlparse
+    from urllib.parse import urlparse
 
-    from koteguard.android_skills import skill_name
+    from koteguard.android_skills import discover_skill_files, skill_name
     from koteguard.config import ANDROID_SKILLS_CACHE_DIR
 
     repo_url = "https://github.com/android/skills"
-    api_base = "https://api.github.com/repos/android/skills/contents"
-
-    def _api_get(path: str) -> list[dict]:
-        url = f"{api_base}/{quote(path, safe='/')}".rstrip("/")
-        headers: dict[str, str] = {"User-Agent": "KoteGuard/kote-android-update"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            items = json.loads(resp.read())
-        if not isinstance(items, list):
-            raise ValueError(f"Expected a directory listing at {path or '/'}")
-        return items
-
-    def _find_skills(path: str = "", depth: int = 0) -> list[tuple[str, str]]:
-        """Find (leaf directory, download URL) pairs; a failed fetch aborts discovery."""
-        if depth > 5:
-            raise ValueError(f"Unexpected upstream directory depth: {path}")
-        found = []
-        for item in _api_get(path):
-            if item["name"].startswith("."):
-                continue
-            if item["type"] == "file" and item["name"] == "SKILL.md":
-                leaf = path.split("/")[-1] if path else "unknown"
-                found.append((leaf, item["download_url"]))
-            elif item["type"] == "dir":
-                found.extend(_find_skills(item["path"], depth + 1))
-        return found
 
     console.print(
         f"[bold cyan]Syncing Android skills[/] from "
@@ -1148,7 +1119,7 @@ def android_update(
     # Do not mutate the existing cache until discovery and downloads have all succeeded.
     downloads: dict[str, str] = {}
     try:
-        skill_refs = _find_skills()
+        skill_refs = discover_skill_files(token=token)
         if not skill_refs:
             raise ValueError("No skills found in repo. Check your connection.")
         for leaf_name, download_url in sorted(skill_refs):
