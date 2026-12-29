@@ -1,5 +1,7 @@
 # KoteGuard
 
+![KoteGuard: Plan. Isolate. Review.](https://raw.githubusercontent.com/alisen/KoteGuard/main/koteguard.png)
+
 A CLI for planning, running and reviewing AI-assisted changes in Android and iOS repositories.
 
 I started KoteGuard to make working with coding agents on mobile projects easier to review. Instead of giving an agent my current checkout, I give it a separate Git worktree, a written plan and a clear point at which I decide whether to accept the result.
