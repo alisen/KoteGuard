@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import urllib.request
 from pathlib import Path
@@ -38,6 +39,7 @@ NAME_MAP: dict[str, str] = {
 # Destination: bundled skills directory inside KoteGuard repo
 REPO_ROOT = Path(__file__).parent.parent.parent
 DEST_DIR = REPO_ROOT / "templates" / "android-skills"
+PACKAGE_DIR = REPO_ROOT / "src" / "koteguard" / "templates" / "android-skills"
 
 
 def _api_get(path: str) -> list[dict]:
@@ -126,6 +128,13 @@ def main() -> None:
     print(f"\nDone: {added} new, {updated} updated, {unchanged} unchanged, {errors} errors.")
     if errors:
         sys.exit(1)
+
+    # The source tree and installed wheel must offer the same guides. Include
+    # the upstream license and local resource-availability notice.
+    PACKAGE_DIR.mkdir(parents=True, exist_ok=True)
+    for path in DEST_DIR.iterdir():
+        if path.is_file():
+            shutil.copy2(path, PACKAGE_DIR / path.name)
 
 
 if __name__ == "__main__":

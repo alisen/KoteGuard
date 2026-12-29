@@ -131,6 +131,9 @@ class SessionMeta(BaseModel):
     project_root: Path
     worktree_path: Path
     branch_name: str
+    base_branch: str | None = None
+    base_commit: str | None = None
+    generated_files: list[str] = Field(default_factory=list)
     status: SessionStatus = SessionStatus.ACTIVE
     created_at: datetime = Field(default_factory=lambda: datetime.now(tz=UTC))
     completed_at: datetime | None = None

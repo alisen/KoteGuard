@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -157,7 +156,7 @@ def prep(
     import questionary
 
     from koteguard.config import (
-        ensure_project_gitignore,
+        ensure_project_exclude,
         load_project_config,
         project_kote_dir,
         resolve_agent_mode,
@@ -214,7 +213,7 @@ def prep(
     else:
         console.print(f"  Using existing [dim]{workspace_path.relative_to(project_root)}[/]")
 
-    ensure_project_gitignore(project_root)
+    ensure_project_exclude(project_root)
 
     # ── Android skills wizard (--android-first) ──────────────────────────
     selected_skills: list[str] = []
@@ -347,6 +346,13 @@ def prep(
     # ── Phase 2: Create worktree + sensitive file stubs ──────────────────
     console.print("\n[bold cyan]Phase 2:[/] Creating worktree…")
 
+    for reserved in ("PLAN.md", "TASK.md"):
+        if (project_root / reserved).exists() or (project_root / reserved).is_symlink():
+            err_console.print(
+                f"[red]Existing {reserved} must be preserved; use a different checkout.[/]"
+            )
+            raise typer.Exit(1)
+
     engine = WorktreeEngine(project_root)
     meta = engine.create_worktree(
         task_description=plan_title,
@@ -358,9 +364,22 @@ def prep(
     console.print(f"  Branch:   [green]{meta.branch_name}[/]")
     console.print(f"  Session:  [bold]{meta.session_id}[/]")
 
+    generated: list[str] = []
+
+    def write_generated(relative: str, content: str) -> None:
+        path = meta.worktree_path / relative
+        if path.exists() or path.is_symlink():
+            console.print(f"[yellow]Preserving existing {relative}[/]")
+            return
+        if not path.resolve().is_relative_to(meta.worktree_path.resolve()):
+            raise ValueError(f"Generated file escapes the worktree: {relative}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        generated.append(relative)
+
     # Write PLAN.md into worktree
     plan_file = Path(meta.worktree_path) / "PLAN.md"
-    plan_file.write_text(plan_md, encoding="utf-8")
+    write_generated("PLAN.md", plan_md)
     console.print("  Wrote [green]PLAN.md[/] → worktree")
 
     # Write TASK.md via render_task() (YAML front-matter spec)
@@ -372,7 +391,7 @@ def prep(
             constraints=["Stay on the assigned branch", "No git push"],
         )
         task_md_content = render_task(task_model)
-        (Path(meta.worktree_path) / "TASK.md").write_text(task_md_content, encoding="utf-8")
+        write_generated("TASK.md", task_md_content)
         console.print("  Wrote [green]TASK.md[/] → worktree")
     except Exception as exc:
         console.print(f"  [yellow]⚠ Warning:[/] could not write TASK.md: {exc}")
@@ -380,34 +399,35 @@ def prep(
     # Write AGENTS.md via templates.py
     try:
         agents_content = get_template("AGENTS.md")
-        (Path(meta.worktree_path) / "AGENTS.md").write_text(agents_content, encoding="utf-8")
+        write_generated("AGENTS.md", agents_content)
         console.print("  Wrote [green]AGENTS.md[/] → worktree")
     except Exception as exc:
         console.print(f"  [yellow]⚠ Warning:[/] could not write AGENTS.md: {exc}")
 
     # Write WORKSPACE.md into worktree
-    shutil.copy2(workspace_path, Path(meta.worktree_path) / "WORKSPACE.md")
+    write_generated("WORKSPACE.md", workspace_path.read_text(encoding="utf-8"))
 
     # Sensitive file stubs
     sfh = SensitiveFileHandler(Path(meta.worktree_path))
     stubs = sfh.inject_stubs(info.project_type.value, source_root=project_root)
     if stubs:
         console.print(f"  Created {len(stubs)} sensitive-file stub(s)")
+    console.print(
+        "[yellow]Worktrees do not protect tracked secrets. Review credentials and agent permissions before starting.[/]"
+    )
 
     # Inject Copilot instructions
     copilot_instructions = render_copilot_instructions(
         plan, ws_model, meta.session_id, android_cli_enabled=android_cli_enabled
     )
     instr_dir = Path(meta.worktree_path) / ".github"
-    instr_dir.mkdir(parents=True, exist_ok=True)
-    (instr_dir / "copilot-instructions.md").write_text(copilot_instructions, encoding="utf-8")
+    write_generated(".github/copilot-instructions.md", copilot_instructions)
     sec_dir = instr_dir / "instructions"
-    sec_dir.mkdir(parents=True, exist_ok=True)
-    (sec_dir / "security.instructions.md").write_text(
+    write_generated(
+        ".github/instructions/security.instructions.md",
         render_security_instructions(
             info.project_type.value, android_cli_enabled=android_cli_enabled
         ),
-        encoding="utf-8",
     )
     console.print("  Wrote [green]Copilot instructions[/]")
 
@@ -421,6 +441,14 @@ def prep(
             "security.instructions.md": sec_dir / "security.instructions.md",
         },
     )
+
+    # Record only files generated by this session, not arbitrary local files.
+    from koteguard.worktree import save_session
+
+    meta.generated_files = generated + [
+        path.relative_to(meta.worktree_path).as_posix() for path in stubs
+    ]
+    save_session(meta)
 
     # Update project local config
     local_cfg = load_project_config(project_root)
@@ -724,35 +752,40 @@ def cleanup(
 
     from koteguard.worktree import WorktreeEngine, list_sessions, load_session
 
-    if not accept and not discard:
-        err_console.print("[red]Specify --accept or --discard[/]")
-        raise typer.Exit(1) from None
+    if accept == discard or (all_sessions and session):
+        err_console.print("[red]Specify exactly one of --accept or --discard, and one target.[/]")
+        raise typer.Exit(1)
 
     engine = WorktreeEngine()
-
-    targets: list[str] = []
-    if all_sessions:
-        sessions = list_sessions()
-        targets = [s.session_id for s in sessions if s.status == "active"]
-    elif session:
+    if session:
         targets = [session]
     else:
-        sessions = list_sessions()
-        active = [s for s in sessions if s.status == "active"]
-        if active:
-            targets = [active[-1].session_id]
+        import git
+
+        try:
+            root = Path(engine._get_repo().working_tree_dir).resolve()
+        except (git.GitError, OSError) as exc:
+            err_console.print(f"[red]Cannot identify project:[/] {exc}")
+            raise typer.Exit(1) from exc
+        targets = [
+            s.session_id
+            for s in list_sessions()
+            if s.status == "active" and s.project_root.resolve() == root
+        ]
+        if not all_sessions:
+            targets = targets[-1:]
 
     if not targets:
         console.print("[dim]No active sessions to clean up.[/]")
         return
 
+    failed = False
     for sid in targets:
-        if accept:
+        try:
             meta = load_session(sid)
-            if meta:
-                worktree_path = Path(meta.worktree_path)
-
-                # Auto-run validation
+            if meta is None:
+                raise ValueError("Session not found")
+            if accept:
                 from koteguard.validation import (
                     render_validation_report,
                     validate_changes_against_plan,
@@ -760,57 +793,13 @@ def cleanup(
                     write_validation_report,
                 )
 
-                # Check for uncommitted changes — they would be silently lost on merge
-                try:
-                    import git as _git
-
-                    wt_repo = _git.Repo(worktree_path)
-                    if wt_repo.is_dirty(untracked_files=False):
-                        console.print(
-                            f"[bold red]✗ Uncommitted changes detected in worktree[/] for session {sid}\n"
-                            "  The agent modified files without committing — they will be permanently\n"
-                            "  lost if cleanup proceeds.\n\n"
-                            "  To preserve them, commit first:\n"
-                            f"    cd {worktree_path}\n"
-                            f"    git add -A && git commit -m 'agent: apply changes'\n"
-                            f"    cd {meta.project_root}\n"
-                            "    kote cleanup --accept\n\n"
-                            "  Or to discard the changes and close the session:\n"
-                            f"    kote cleanup {sid} --discard"
-                        )
-                        if not force:
-                            err_console.print(
-                                f"[red]Blocked[/] session {sid} — commit worktree changes first, "
-                                "or use --force to proceed (uncommitted changes will be discarded)"
-                            )
-                            continue
-                        else:
-                            console.print(
-                                "[yellow]--force: proceeding despite uncommitted changes "
-                                "(they will not be merged)[/]"
-                            )
-                except Exception:
-                    pass
-
+                changed_files = engine.changed_files(meta)
+                worktree_path = Path(meta.worktree_path)
                 plan_path = worktree_path / "PLAN.md"
                 plan_result = validate_plan_file(plan_path)
-
-                # Get changed files
-                changed_files: list[str] = []
-                try:
-                    import git as _git
-
-                    repo = _git.Repo(Path(meta.project_root), search_parent_directories=True)
-                    diff_output = repo.git.diff(f"HEAD...{meta.branch_name}", "--name-only")
-                    changed_files = [f for f in diff_output.splitlines() if f.strip()]
-                except Exception:
-                    pass
-
                 changes_result = validate_changes_against_plan(
                     worktree_path, plan_path, changed_files
                 )
-
-                # Generate report
                 report_content = render_validation_report(
                     session_id=sid,
                     plan_result=plan_result,
@@ -821,34 +810,25 @@ def cleanup(
                     created_at=meta.created_at,
                 )
                 write_validation_report(sid, report_content)
-
-                # Display validation summary
-                if plan_result.errors or changes_result.errors:
-                    console.print(f"[bold red]Validation errors for session {sid}:[/]")
-                    for e in plan_result.errors + changes_result.errors:
-                        console.print(f"  [red]✗[/] {e}")
-                    if not force:
-                        console.print("[yellow]Use --force to accept anyway.[/]")
-                        err_console.print(f"[red]Blocked[/] session {sid} due to validation errors")
-                        continue
-                else:
-                    console.print(f"[green]✓ Validation passed[/] for session {sid}")
-
-                for w in plan_result.warnings + changes_result.warnings:
-                    console.print(f"  [yellow]⚠[/] {w}")
-
-            ok = engine.accept_worktree(sid, force=force)
-            if ok:
+                for error in plan_result.errors + changes_result.errors:
+                    err_console.print(f"[red]Validation error:[/] {error}")
+                for warning in plan_result.warnings + changes_result.warnings:
+                    console.print(f"[yellow]Validation warning:[/] {warning}")
+                if (plan_result.errors or changes_result.errors) and not force:
+                    raise ValueError("Validation errors; review the report or use --force.")
+                if not engine.accept_worktree(sid, force=force):
+                    raise ValueError("Session could not be accepted.")
                 console.print(f"[green]Accepted[/] session {sid}")
             else:
-                err_console.print(f"[red]Failed[/] to accept session {sid}")
-
-        elif discard:
-            ok = engine.discard_worktree(sid)
-            if ok:
+                if not engine.discard_worktree(sid):
+                    raise ValueError("Session could not be discarded.")
                 console.print(f"[yellow]Discarded[/] session {sid}")
-            else:
-                err_console.print(f"[red]Failed[/] to discard session {sid}")
+        except Exception as exc:
+            failed = True
+            err_console.print(f"[red]Failed[/] session {sid}: {exc}")
+
+    if failed:
+        raise typer.Exit(1)
 
     # --compact: accumulate session summary to project-local WORKSPACE.md
     if compact:

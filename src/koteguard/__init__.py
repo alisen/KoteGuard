@@ -1,4 +1,4 @@
-"""KoteGuard – safe Copilot agent sandboxing for mobile developers."""
+"""KoteGuard: plan and review Copilot sessions in separate Git worktrees."""
 
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version

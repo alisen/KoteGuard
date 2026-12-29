@@ -98,6 +98,19 @@ def ensure_project_gitignore(project_root: Path) -> None:
         gi_path.write_text(content, encoding="utf-8")
 
 
+def ensure_project_exclude(project_root: Path) -> None:
+    """Keep local session files ignored without modifying the repository's .gitignore."""
+    import git
+
+    repo = git.Repo(project_root)
+    exclude = Path(repo.common_dir).resolve() / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+    if "/.kote/" not in existing.splitlines():
+        content = existing + ("\n" if existing and not existing.endswith("\n") else "")
+        exclude.write_text(content + "/.kote/\n", encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # Audit log (JSONL) – global
 # ---------------------------------------------------------------------------

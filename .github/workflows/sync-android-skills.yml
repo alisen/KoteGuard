@@ -3,8 +3,7 @@ name: Sync Android Skills
 # Runs every night at 02:00 UTC and checks whether google's android/skills repo
 # has new or updated SKILL.md files. If anything changed, it (re)builds a single
 # fixed branch on top of the latest main (effectively a nightly rebase) and
-# keeps ONE pull request open until it is merged. If repo auto-merge is enabled
-# (Settings > General > Allow auto-merge), the PR merges itself once checks pass.
+# keeps ONE pull request open until it is merged after human content review.
 
 on:
   schedule:
@@ -20,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write       # push the update branch, delete stale branches
-      pull-requests: write  # open / auto-merge the PR
+      pull-requests: write  # open or update review PR
 
     steps:
       - name: Checkout KoteGuard
@@ -57,7 +56,7 @@ jobs:
       - name: Check for changes
         id: diff
         run: |
-          if [ -n "$(git status --porcelain templates/android-skills/)" ]; then
+          if [ -n "$(git status --porcelain templates/android-skills/ src/koteguard/templates/android-skills/)" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -69,7 +68,7 @@ jobs:
           # -B: (re)create the branch from current main checkout, so the PR is
           # always exactly main + one sync commit.
           git checkout -B "$SYNC_BRANCH"
-          git add templates/android-skills/
+          git add templates/android-skills/ src/koteguard/templates/android-skills/
           git commit -m "chore: sync Android skill guides from github.com/android/skills"
 
       - name: Push branch (force — keeps the open PR up to date)
@@ -106,7 +105,8 @@ jobs:
           ### How to review
           - Check that existing skill content looks correct
           - New skill files are additions from Google's official repo
-          - Merge when ready — the next KoteGuard release will bundle the updated guides
+          - Review upstream guide content, license and resource availability before merging
+          - The next KoteGuard release bundles these guides
 
           > Workflow: `.github/workflows/sync-android-skills.yml`
           EOF
@@ -116,14 +116,3 @@ jobs:
             --label "dependencies")
           echo "number=$(basename "$URL")" >> "$GITHUB_OUTPUT"
 
-      - name: Enable auto-merge (no-op unless repo allows it)
-        if: steps.diff.outputs.changed == 'true' && steps.pr.outputs.number != ''
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          # Requires "Allow auto-merge" in Settings > General. With branch
-          # protection requiring the CI checks, the PR merges itself when green.
-          # If the setting is off this step fails harmlessly and the PR simply
-          # waits for a manual merge.
-          gh pr merge "${{ steps.pr.outputs.number }}" --auto --squash --delete-branch

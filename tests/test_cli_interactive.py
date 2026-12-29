@@ -185,7 +185,7 @@ class TestPrepDryRun:
             patch("koteguard.project_scanner.ProjectScanner", scanner),
             patch("koteguard.planning.workspace_from_project_info", return_value=ws),
             patch("koteguard.planning.render_workspace", return_value="# WORKSPACE"),
-            patch("koteguard.config.ensure_project_gitignore"),
+            patch("koteguard.config.ensure_project_exclude"),
             patch("koteguard.config.resolve_android_cli_enabled", return_value=False),
             patch(
                 "koteguard.config.resolve_agent_mode", return_value=MagicMock(value="copilot-cli")
@@ -223,7 +223,7 @@ class TestPrepDryRun:
             patch("koteguard.project_scanner.ProjectScanner", scanner),
             patch("koteguard.planning.workspace_from_project_info", return_value=ws),
             patch("koteguard.planning.render_workspace", return_value="# WORKSPACE"),
-            patch("koteguard.config.ensure_project_gitignore"),
+            patch("koteguard.config.ensure_project_exclude"),
             patch("koteguard.config.resolve_android_cli_enabled", return_value=False),
             patch(
                 "koteguard.config.resolve_agent_mode", return_value=MagicMock(value="copilot-cli")
@@ -259,7 +259,7 @@ class TestPrepDryRun:
             patch("koteguard.project_scanner.ProjectScanner", scanner),
             patch("koteguard.planning.workspace_from_project_info", return_value=ws),
             patch("koteguard.planning.render_workspace", return_value="# WORKSPACE"),
-            patch("koteguard.config.ensure_project_gitignore"),
+            patch("koteguard.config.ensure_project_exclude"),
             patch("koteguard.config.resolve_android_cli_enabled", return_value=False),
             patch(
                 "koteguard.config.resolve_agent_mode", return_value=MagicMock(value="copilot-cli")
@@ -298,7 +298,7 @@ class TestPrepDryRun:
             patch("koteguard.project_scanner.ProjectScanner", scanner),
             patch("koteguard.planning.workspace_from_project_info", return_value=ws),
             patch("koteguard.planning.render_workspace", return_value="# WORKSPACE"),
-            patch("koteguard.config.ensure_project_gitignore"),
+            patch("koteguard.config.ensure_project_exclude"),
             patch("koteguard.config.resolve_android_cli_enabled", return_value=False),
             patch(
                 "koteguard.config.resolve_agent_mode", return_value=MagicMock(value="copilot-cli")
@@ -322,7 +322,7 @@ class TestPrepDryRun:
 
         with (
             patch("koteguard.project_scanner.ProjectScanner", scanner),
-            patch("koteguard.config.ensure_project_gitignore"),
+            patch("koteguard.config.ensure_project_exclude"),
             patch("koteguard.config.resolve_android_cli_enabled", return_value=False),
             patch("koteguard.cli._require_git_repo", return_value=git_repo),
             patch(
@@ -355,7 +355,7 @@ _PREP_COMMON_PATCHES = [
     "koteguard.templates.get_template",
     "koteguard.sensitive_files.SensitiveFileHandler",
     "koteguard.launcher.IDELauncher",
-    "koteguard.config.ensure_project_gitignore",
+    "koteguard.config.ensure_project_exclude",
     "koteguard.config.resolve_android_cli_enabled",
     "koteguard.config.resolve_agent_mode",
     "koteguard.config.load_project_config",
@@ -415,7 +415,7 @@ class TestPrepFullPath:
             stack.enter_context(patch("koteguard.templates.get_template", return_value="# AGENTS"))
             stack.enter_context(patch("koteguard.sensitive_files.SensitiveFileHandler", sfh_cls))
             stack.enter_context(patch("koteguard.launcher.IDELauncher", launcher_cls))
-            stack.enter_context(patch("koteguard.config.ensure_project_gitignore"))
+            stack.enter_context(patch("koteguard.config.ensure_project_exclude"))
             stack.enter_context(
                 patch("koteguard.config.resolve_android_cli_enabled", return_value=android_cli)
             )
@@ -786,190 +786,6 @@ class TestCleanupDiscard:
             result = runner.invoke(app, ["cleanup", "sess-a"])
 
         assert result.exit_code == 1
-
-    def test_discard_specific_session(self, tmp_path: Path):
-        sessions_dir = tmp_path / "sessions"
-        worktree = tmp_path / "wt"
-        worktree.mkdir()
-        _write_session(sessions_dir, "to-discard", worktree, tmp_path)
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo") as mock_repo_cls,
-        ):
-            mock_repo_cls.return_value.git.worktree = MagicMock(return_value="")
-            mock_repo_cls.return_value.git.branch = MagicMock(return_value="")
-            result = runner.invoke(app, ["cleanup", "to-discard", "--discard"])
-
-        assert result.exit_code == 0
-        assert "Discarded" in result.output or "discarded" in result.output
-
-    def test_discard_latest_active_when_no_session_arg(self, tmp_path: Path):
-        sessions_dir = tmp_path / "sessions"
-        worktree = tmp_path / "wt"
-        worktree.mkdir()
-        _write_session(sessions_dir, "latest-active", worktree, tmp_path)
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo") as mock_repo_cls,
-        ):
-            mock_repo_cls.return_value.git.worktree = MagicMock(return_value="")
-            mock_repo_cls.return_value.git.branch = MagicMock(return_value="")
-            result = runner.invoke(app, ["cleanup", "--discard"])
-
-        assert result.exit_code == 0
-        assert "Discarded" in result.output or "discarded" in result.output
-
-    def test_discard_no_active_sessions_exits_gracefully(self, tmp_path: Path):
-        sessions_dir = tmp_path / "sessions"
-        # A completed session — not active
-        worktree = tmp_path / "wt"
-        worktree.mkdir()
-        _write_session(sessions_dir, "comp-sess", worktree, tmp_path, status="completed")
-
-        with patch("koteguard.worktree.SESSIONS_DIR", sessions_dir):
-            result = runner.invoke(app, ["cleanup", "--discard"])
-
-        assert result.exit_code == 0
-        assert "No active session" in result.output or "No active" in result.output
-
-    def test_discard_all_sessions(self, tmp_path: Path):
-        sessions_dir = tmp_path / "sessions"
-        wt = tmp_path / "wt"
-        wt.mkdir()
-        _write_session(sessions_dir, "a1", wt, tmp_path, status="active")
-        _write_session(sessions_dir, "a2", wt, tmp_path, status="active")
-        _write_session(sessions_dir, "c1", wt, tmp_path, status="completed")
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo") as mock_repo_cls,
-        ):
-            mock_repo_cls.return_value.git.worktree = MagicMock(return_value="")
-            mock_repo_cls.return_value.git.branch = MagicMock(return_value="")
-            result = runner.invoke(app, ["cleanup", "--all", "--discard"])
-
-        assert result.exit_code == 0
-        # Both active sessions should be discarded
-        assert result.output.count("Discarded") == 2 or result.output.count("iscarded") >= 1
-
-
-# ---------------------------------------------------------------------------
-# cleanup command – accept path
-# ---------------------------------------------------------------------------
-
-
-class TestCleanupAccept:
-    def _setup(self, tmp_path: Path, session_id: str = "sess-accept") -> tuple[Path, Path]:
-        sessions_dir = tmp_path / "sessions"
-        worktree = tmp_path / "wt"
-        worktree.mkdir(exist_ok=True)
-        _write_session(sessions_dir, session_id, worktree, tmp_path)
-
-        # Write PLAN.md so validation has something to parse
-        from koteguard.models import PlanModel
-        from koteguard.planning import render_plan
-
-        plan = PlanModel(
-            title="Add feature",
-            objectives=["Implement X"],
-            tasks=["Code it", "Test it"],
-            definition_of_done=["Tests pass"],
-        )
-        (worktree / "PLAN.md").write_text(render_plan(plan), encoding="utf-8")
-        return sessions_dir, worktree
-
-    def test_accept_validation_pass_then_merge(self, tmp_path: Path):
-        sessions_dir, worktree = self._setup(tmp_path)
-
-        mock_repo = MagicMock()
-        mock_repo.is_dirty.return_value = False
-        mock_repo.git.diff.return_value = ""
-        mock_repo.git.merge.return_value = ""
-        mock_repo.git.worktree.return_value = ""
-        mock_repo.git.branch.return_value = ""
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo", return_value=mock_repo),
-            patch("git.Repo", return_value=mock_repo),
-            patch("koteguard.cli.write_validation_report", create=True),
-            patch("koteguard.validation.write_validation_report"),
-        ):
-            result = runner.invoke(app, ["cleanup", "sess-accept", "--accept"])
-
-        assert result.exit_code == 0
-        assert (
-            "Accepted" in result.output
-            or "accepted" in result.output
-            or "Validation" in result.output
-        )
-
-    def test_accept_blocked_by_uncommitted_changes_without_force(self, tmp_path: Path):
-        sessions_dir, worktree = self._setup(tmp_path, "dirty-sess")
-
-        mock_repo = MagicMock()
-        mock_repo.is_dirty.return_value = True  # dirty!
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("git.Repo", return_value=mock_repo),
-        ):
-            result = runner.invoke(app, ["cleanup", "dirty-sess", "--accept"])
-
-        assert result.exit_code == 0
-        # Shows warning about uncommitted changes and "Blocked"
-        assert (
-            "Blocked" in result.output
-            or "Uncommitted" in result.output
-            or "uncommitted" in result.output
-        )
-
-    def test_accept_force_bypasses_uncommitted(self, tmp_path: Path):
-        sessions_dir, worktree = self._setup(tmp_path, "force-sess")
-
-        mock_repo = MagicMock()
-        mock_repo.is_dirty.return_value = True
-        mock_repo.git.diff.return_value = ""
-        mock_repo.git.merge.return_value = ""
-        mock_repo.git.worktree.return_value = ""
-        mock_repo.git.branch.return_value = ""
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo", return_value=mock_repo),
-            patch("git.Repo", return_value=mock_repo),
-            patch("koteguard.validation.write_validation_report"),
-        ):
-            result = runner.invoke(app, ["cleanup", "force-sess", "--accept", "--force"])
-
-        assert result.exit_code == 0
-
-    def test_accept_with_validation_errors_blocked_without_force(self, tmp_path: Path):
-        """Accept is blocked when plan has errors and --force not given."""
-        sessions_dir, worktree = self._setup(tmp_path, "bad-sess")
-        # Overwrite PLAN.md with invalid content
-        (worktree / "PLAN.md").write_text("not a valid plan", encoding="utf-8")
-
-        mock_repo = MagicMock()
-        mock_repo.is_dirty.return_value = False
-        mock_repo.git.diff.return_value = ""
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("git.Repo", return_value=mock_repo),
-            patch("koteguard.validation.write_validation_report"),
-        ):
-            result = runner.invoke(app, ["cleanup", "bad-sess", "--accept"])
-
-        assert result.exit_code == 0
-        # Either shows "Blocked" or validation errors
-        assert (
-            "Blocked" in result.output
-            or "error" in result.output.lower()
-            or "Accepted" in result.output  # if validation passes despite bad content
-        )
 
 
 # ---------------------------------------------------------------------------

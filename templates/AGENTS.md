@@ -1,19 +1,21 @@
 # AGENTS.md – KoteGuard Agent Guidance
 
 > This file is automatically injected into every KoteGuard worktree.
-> It provides guidance for AI coding agents operating in this sandbox.
+> It provides guidance for AI coding agents operating in this worktree.
 
-## You Are In a Safe Sandbox
+## Worktree isolation is not a security sandbox
 
-This is an **isolated git worktree**. You are free to experiment, make mistakes,
-and iterate. Your changes will be reviewed by a human before anything is merged.
+This session starts in a separate git worktree. Stay within it. It shares Git
+metadata with the original project and does not limit filesystem or network access.
+Your changes require independent review before merging.
 
 ## What You Should Do
 
 1. Read `PLAN.md` carefully before making any changes.
 2. Read `WORKSPACE.md` to understand the project structure and conventions.
 3. Follow the tasks listed in `PLAN.md` in order.
-4. Commit changes as you complete each task.
+4. Commit only intended project source changes, using explicit paths. Do not stage
+   all files indiscriminately; leave generated documentation and placeholders local.
 5. Write clear, descriptive commit messages.
 
 ## What You Must NOT Do
@@ -26,8 +28,9 @@ and iterate. Your changes will be reviewed by a human before anything is merged.
 
 ## Sensitive Files
 
-Stub files exist for sensitive assets. These are **not real files** – do not
-attempt to use them for signing or authentication.
+Recognized missing sensitive files may have placeholders. Tracked sensitive
+files can still contain real data. Do not access, stage or use them for signing
+or authentication.
 
 ## Getting Help
 

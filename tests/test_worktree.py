@@ -253,6 +253,7 @@ class TestListSessions:
 def _make_mock_repo(tmp_path: Path, branch_name: str = "main"):
     """Build a mock git.Repo suitable for patching."""
     mock_repo = MagicMock()
+    mock_repo.commit.return_value.hexsha = "a" * 40
     mock_repo.working_tree_dir = str(tmp_path)
     mock_repo.head.is_detached = False
     mock_repo.active_branch.name = branch_name
@@ -402,47 +403,6 @@ class TestWorktreeEngineAcceptDiscard:
             result = engine.discard_worktree("nonexistent")
 
         assert result is False
-
-    def test_accept_worktree_marks_completed(self, tmp_path):
-        sessions_dir = tmp_path / "sessions"
-        sessions_dir.mkdir()
-        self._create_saved_session(tmp_path, sessions_dir, "sess-accept")
-        mock_repo = _make_mock_repo(tmp_path)
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo", return_value=mock_repo),
-            patch("koteguard.worktree.append_session_audit"),
-        ):
-            from koteguard.worktree import WorktreeEngine, load_session
-
-            engine = WorktreeEngine(tmp_path)
-            result = engine.accept_worktree("sess-accept")
-            saved = load_session("sess-accept")
-
-        assert result is True
-        assert saved.status == "completed"
-        assert saved.completed_at is not None
-
-    def test_discard_worktree_marks_discarded(self, tmp_path):
-        sessions_dir = tmp_path / "sessions"
-        sessions_dir.mkdir()
-        self._create_saved_session(tmp_path, sessions_dir, "sess-discard")
-        mock_repo = _make_mock_repo(tmp_path)
-
-        with (
-            patch("koteguard.worktree.SESSIONS_DIR", sessions_dir),
-            patch("koteguard.worktree.git.Repo", return_value=mock_repo),
-            patch("koteguard.worktree.append_session_audit"),
-        ):
-            from koteguard.worktree import WorktreeEngine, load_session
-
-            engine = WorktreeEngine(tmp_path)
-            result = engine.discard_worktree("sess-discard")
-            saved = load_session("sess-discard")
-
-        assert result is True
-        assert saved.status == "discarded"
 
 
 class TestWorktreeCopyContextFiles:

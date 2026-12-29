@@ -129,7 +129,9 @@ class SensitiveFileHandler:
                     rel = Path(real_file.name)
 
                 stub_path = self.worktree_path / rel
-                if not stub_path.exists():
+                if not stub_path.resolve().is_relative_to(self.worktree_path.resolve()):
+                    raise ValueError(f"Sensitive file path escapes worktree: {rel}")
+                if not stub_path.exists() and not stub_path.is_symlink():
                     stub_path.parent.mkdir(parents=True, exist_ok=True)
                     content = _STUB_CONTENT.get(stub_key, _DEFAULT_STUB)
                     stub_path.write_text(content, encoding="utf-8")
