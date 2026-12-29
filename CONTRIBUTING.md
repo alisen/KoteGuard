@@ -1,68 +1,43 @@
 # Contributing to KoteGuard
 
-Thanks for your interest! KoteGuard welcomes contributions via **fork + pull request** — no collaborator access needed.
+Thanks for taking a look. Bug reports, documentation fixes and focused changes are welcome.
 
-## How to contribute
+## Set up the project
 
-### 1. Fork the repo
+Fork the repository, then clone your fork. You need Python 3.12 or newer and Git.
 
-Click **Fork** on [github.com/alisen/KoteGuard](https://github.com/alisen/KoteGuard).
-
-### 2. Clone your fork and set up
-
-```bash
+```sh
 git clone https://github.com/YOUR_USERNAME/KoteGuard.git
 cd KoteGuard
-pip install -e ".[dev]"
+python -m venv .venv
 ```
 
-### 3. Create a branch
+Activate the virtual environment (`source .venv/bin/activate` on macOS/Linux, `.venv\Scripts\Activate.ps1` in Windows PowerShell), then install the development dependencies:
 
-```bash
-git checkout -b fix/your-fix-name
-# or
-git checkout -b feat/your-feature-name
+```sh
+python -m pip install -e ".[dev]" -c constraints.txt
+git switch -c fix/your-change
 ```
 
-### 4. Make your changes
+## Before opening a pull request
 
-- Keep changes focused — one PR per fix or feature
-- Add or update tests for your change
-- Run tests and lint before pushing:
+- Keep the change focused and explain the problem it solves.
+- Add a regression test for bug fixes. Use temporary Git repositories for worktree and merge behavior.
+- For template changes, keep the source and packaged copies in sync.
+- Do not use real signing keys, credentials or private repositories as test fixtures.
+- Review generated code yourself, including changes suggested by AI tools.
+- Keep documentation consistent with actual behavior. A Git worktree is not an OS sandbox.
 
-```bash
-pytest
-ruff check src/ tests/
+Run the same checks as CI:
+
+```sh
+python -m ruff check src/ tests/
+python -m ruff format --check src/ tests/
+python -m pytest -q --cov=koteguard --cov-fail-under=88
 ```
 
-### 5. Push and open a PR
+If your change affects packaging, build the wheel and check the installed package, not just the source checkout. If you have not tested a platform, say so in the PR.
 
-```bash
-git push origin your-branch-name
-```
+Push your branch and open a PR against [main](https://github.com/alisen/KoteGuard). Explain what changed, how you tested it and any remaining limitations.
 
-Then open a Pull Request against `alisen/KoteGuard` → `main`.
-
----
-
-## What to work on
-
-Check [open issues](https://github.com/alisen/KoteGuard/issues) — anything labelled `good first issue` or `help wanted` is a good starting point.
-
-## Code style
-
-- Python 3.12+
-- Ruff for linting (config in `pyproject.toml`)
-- Pydantic v2 models for all data structures
-- Tests go in `tests/` — pytest, no mocking of core logic unless necessary
-
-## Commit messages
-
-Use a short prefix:
-- `feat:` — new feature
-- `fix:` — bug fix
-- `docs:` — documentation only
-- `test:` — tests only
-- `chore:` — tooling, dependencies
-
-Example: `feat: add swift package manager detection`
+See [open issues](https://github.com/alisen/KoteGuard/issues) for existing work. Report security issues privately using the [security policy](SECURITY.md).
