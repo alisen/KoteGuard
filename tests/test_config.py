@@ -80,15 +80,15 @@ class TestGlobalConfig:
             reloaded = load_global_config()
         assert reloaded.default_ide == "android"
 
-    def test_creates_directory_structure(self, tmp_path):
+    def test_read_defaults_does_not_create_directory_structure(self, tmp_path):
         kote_home = tmp_path / ".kote"
         with _patch_kote_home(tmp_path):
             from koteguard.config import load_global_config
 
             load_global_config()
-        assert kote_home.exists()
-        assert (kote_home / "sessions").exists()
-        assert (kote_home / "worktrees").exists()
+        assert not (kote_home / "config.toml").exists()
+        assert not (kote_home / "sessions").exists()
+        assert not (kote_home / "worktrees").exists()
 
 
 # ---------------------------------------------------------------------------

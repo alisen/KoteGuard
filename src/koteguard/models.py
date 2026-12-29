@@ -83,6 +83,7 @@ class PlanModel(BaseModel):
     estimated_time: str = Field(default="unknown")
     risks: list[str] = Field(default_factory=list)
     android_skills: list[str] = Field(default_factory=list)
+    ios_skills: list[str] = Field(default_factory=list)
 
     @field_validator("objectives", "definition_of_done", mode="before")
     @classmethod

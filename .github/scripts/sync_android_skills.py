@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 REPO_OWNER = "android"
 REPO_NAME = "skills"
@@ -43,7 +45,7 @@ PACKAGE_DIR = REPO_ROOT / "src" / "koteguard" / "templates" / "android-skills"
 
 
 def _api_get(path: str) -> list[dict]:
-    url = f"{API_BASE}/{path}".rstrip("/")
+    url = f"{API_BASE}/{quote(path, safe='/')}".rstrip("/")
     token = os.environ.get("GITHUB_TOKEN")
     headers: dict[str, str] = {"User-Agent": "KoteGuard/sync-android-skills"}
     if token:
@@ -56,12 +58,10 @@ def _api_get(path: str) -> list[dict]:
 def _find_skill_files(path: str = "", depth: int = 0) -> list[tuple[str, str]]:
     """Recursively return [(leaf_dir_name, download_url), …] for every SKILL.md."""
     if depth > 5:
-        return []
-    try:
-        items = _api_get(path)
-    except Exception as exc:
-        print(f"  WARNING: API error at '{path or '/'}': {exc}", file=sys.stderr)
-        return []
+        raise ValueError(f"Unexpected upstream directory depth: {path}")
+    items = _api_get(path)
+    if not isinstance(items, list):
+        raise ValueError(f"Unexpected GitHub listing at {path or '/'}")
     found = []
     for item in items:
         if item["name"].startswith("."):
@@ -75,11 +75,15 @@ def _find_skill_files(path: str = "", depth: int = 0) -> list[tuple[str, str]]:
 
 
 def _download(url: str) -> str:
-    token = os.environ.get("GITHUB_TOKEN")
-    headers: dict[str, str] = {"User-Agent": "KoteGuard/sync-android-skills"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc != "raw.githubusercontent.com"
+        or not parsed.path.startswith(f"/{REPO_OWNER}/{REPO_NAME}/")
+    ):
+        raise ValueError("Unexpected upstream download URL")
+    # Public raw files do not need a GitHub access token.
+    req = urllib.request.Request(url, headers={"User-Agent": "KoteGuard/sync-android-skills"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return resp.read().decode("utf-8")
 
@@ -96,38 +100,36 @@ def main() -> None:
         print("WARNING: no SKILL.md files found. Check connectivity.", file=sys.stderr)
         sys.exit(1)
 
-    DEST_DIR.mkdir(parents=True, exist_ok=True)
-
-    added = updated = unchanged = errors = 0
-    for leaf_name, download_url in sorted(skill_refs):
-        # Map to our preferred filename
-        friendly_name = NAME_MAP.get(leaf_name, leaf_name)
-        dest = DEST_DIR / f"{friendly_name}.skill.md"
-
-        try:
+    # Resolve and download every file before changing either copy. A partial API
+    # traversal or download failure must not result in a successful sync PR.
+    downloads: dict[str, str] = {}
+    try:
+        for leaf_name, download_url in sorted(skill_refs):
+            friendly_name = NAME_MAP.get(leaf_name, leaf_name)
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", friendly_name):
+                raise ValueError(f"Unexpected skill name: {friendly_name!r}")
+            if friendly_name in downloads:
+                raise ValueError(f"Duplicate skill name: {friendly_name!r}")
             content = _download(download_url)
-        except Exception as exc:
-            print(f"  ERROR downloading {leaf_name}: {exc}", file=sys.stderr)
-            errors += 1
-            continue
+            if not content.startswith("---"):
+                raise ValueError(f"Missing skill front matter: {friendly_name!r}")
+            downloads[friendly_name] = content
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
 
+    DEST_DIR.mkdir(parents=True, exist_ok=True)
+    added = updated = unchanged = 0
+    for friendly_name, content in downloads.items():
+        dest = DEST_DIR / f"{friendly_name}.skill.md"
         if dest.exists():
-            existing = dest.read_text(encoding="utf-8")
-            if existing == content:
-                print(f"  — {friendly_name}  (unchanged)")
+            if dest.read_text(encoding="utf-8") == content:
                 unchanged += 1
                 continue
-            dest.write_text(content, encoding="utf-8")
-            print(f"  ↑ {friendly_name}  (updated)")
             updated += 1
         else:
-            dest.write_text(content, encoding="utf-8")
-            print(f"  + {friendly_name}  (new)")
             added += 1
-
-    print(f"\nDone: {added} new, {updated} updated, {unchanged} unchanged, {errors} errors.")
-    if errors:
-        sys.exit(1)
+        dest.write_text(content, encoding="utf-8", newline="\n")
 
     # The source tree and installed wheel must offer the same guides. Include
     # the upstream license and local resource-availability notice.
@@ -135,6 +137,7 @@ def main() -> None:
     for path in DEST_DIR.iterdir():
         if path.is_file():
             shutil.copy2(path, PACKAGE_DIR / path.name)
+    print(f"Done: {added} new, {updated} updated, {unchanged} unchanged.")
 
 
 if __name__ == "__main__":

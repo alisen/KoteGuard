@@ -10,6 +10,10 @@ on:
     - cron: "0 2 * * *"   # nightly at 02:00 UTC
   workflow_dispatch:        # allow manual trigger from the Actions tab
 
+concurrency:
+  group: sync-android-skills
+  cancel-in-progress: false
+
 env:
   SYNC_BRANCH: chore/sync-android-skills
 
@@ -18,7 +22,7 @@ jobs:
     name: Fetch & diff android/skills
     runs-on: ubuntu-latest
     permissions:
-      contents: write       # push the update branch, delete stale branches
+      contents: write       # update the generated branch
       pull-requests: write  # open or update review PR
 
     steps:
@@ -29,19 +33,6 @@ jobs:
           # owner, so pull_request workflows trigger without manual approval.
           # Falls back to GITHUB_TOKEN if the secret is not configured.
           token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
-
-      - name: Delete stale dated sync branches
-        env:
-          GH_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          # Old scheme created one dated branch per night (chore/sync-android-skills-YYYYMMDD).
-          # Prune them all; deleting the head branch of an open PR also closes that PR.
-          git ls-remote --heads origin "refs/heads/${SYNC_BRANCH}-2*" \
-            | awk '{print $2}' | sed 's#^refs/heads/##' \
-            | while read -r branch; do
-                echo "Deleting stale branch: $branch"
-                git push origin --delete "$branch" || true
-              done
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -71,9 +62,25 @@ jobs:
           git add templates/android-skills/ src/koteguard/templates/android-skills/
           git commit -m "chore: sync Android skill guides from github.com/android/skills"
 
-      - name: Push branch (force — keeps the open PR up to date)
+      - name: Update generated branch with lease
         if: steps.diff.outputs.changed == 'true'
-        run: git push origin "$SYNC_BRANCH" --force
+        run: |
+          REMOTE=$(git ls-remote --heads origin "refs/heads/${SYNC_BRANCH}" | awk '{print $1}')
+          if [ -n "$REMOTE" ]; then
+            git fetch origin "refs/heads/${SYNC_BRANCH}"
+            FETCHED=$(git rev-parse FETCH_HEAD)
+            if [ "$FETCHED" != "$REMOTE" ]; then
+              echo "::error::Sync branch changed during fetch; retry later."
+              exit 1
+            fi
+            AUTHOR=$(git log -1 --format=%ae "$FETCHED")
+            SUBJECT=$(git log -1 --format=%s "$FETCHED")
+            if [ "$AUTHOR" != "github-actions[bot]@users.noreply.github.com" ] ||               [[ "$SUBJECT" != "chore: sync Android skill guides"* ]]; then
+              echo "::error::Existing sync branch has non-generated changes; review manually."
+              exit 1
+            fi
+          fi
+          git push origin "$SYNC_BRANCH" --force-with-lease="refs/heads/${SYNC_BRANCH}:$REMOTE"
 
       - name: Open PR if none exists
         if: steps.diff.outputs.changed == 'true'

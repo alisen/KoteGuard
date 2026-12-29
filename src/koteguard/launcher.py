@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -113,27 +114,40 @@ def pick_ide(ide_choice: IDEChoice, worktree_path: Path) -> str | None:
     return android_binary or xcode_binary
 
 
+def _powershell_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def build_cd_command(worktree_path: Path) -> str:
+    """Return a shell-specific directory command without interpolating raw paths."""
+    if platform.system() == "Windows":
+        return (
+            f"Set-Location -LiteralPath {_powershell_literal(str(worktree_path))} -ErrorAction Stop"
+        )
+    return f"cd -- {shlex.quote(str(worktree_path))}"
+
+
 def build_copilot_cli_command(
     worktree_path: Path,
     agent_mode: AgentMode = AgentMode.COPILOT_CLI,
 ) -> str | None:
-    """
-    Build a complete, copy-pasteable Copilot CLI command with deny-tool flags
-    and COPILOT_CUSTOM_INSTRUCTIONS_DIRS env var.
+    """Build a copy-paste command for PowerShell on Windows or POSIX shells.
 
-    Returns None for non-CLI agent modes (copilot-plugin, none).
+    The CLI still prompts for its own permissions. Deny flags are not a sandbox.
     """
     if agent_mode != AgentMode.COPILOT_CLI:
         return None
 
     deny_flags = " ".join(f"--deny-tool='{tool}'" for tool in _DENY_TOOLS)
     instructions_dir = ".github/instructions"
-
-    return (
-        f"cd {worktree_path} && "
-        f'COPILOT_CUSTOM_INSTRUCTIONS_DIRS="{instructions_dir}" '
-        f"copilot {deny_flags}"
-    )
+    cd = build_cd_command(worktree_path)
+    if platform.system() == "Windows":
+        return (
+            f"try {{ {cd}; "
+            f"$env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = '{instructions_dir}'; "
+            f"copilot {deny_flags} }} catch {{ Write-Error $_ }}"
+        )
+    return f'{cd} && COPILOT_CUSTOM_INSTRUCTIONS_DIRS="{instructions_dir}" copilot {deny_flags}'
 
 
 class IDELauncher:
@@ -143,58 +157,72 @@ class IDELauncher:
         self.worktree_path = worktree_path
 
     def launch_ide(self, ide_choice: IDEChoice = IDEChoice.AUTO) -> bool:
-        """Launch the IDE and open the worktree. Returns True if launched."""
+        """Launch the IDE and open the worktree. Return false on launch errors."""
+        if not self.worktree_path.is_dir():
+            return False
         binary = pick_ide(ide_choice, self.worktree_path)
         if not binary:
             return False
 
-        args = [binary]
-        bin_name = Path(binary).name.lower()
-        if "studio" in bin_name or "android" in bin_name:
-            args.append(str(self.worktree_path))
-        elif bin_name == "xed":
-            args.append(str(self.worktree_path))
-
-        subprocess.Popen(  # noqa: S603
-            args,
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        args = [binary, str(self.worktree_path)]
+        try:
+            subprocess.Popen(
+                args,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                cwd=self.worktree_path,
+            )
+        except OSError:
+            return False
         return True
 
     def open_terminal(self) -> bool:
-        """Open a terminal at the worktree path with COPILOT_CUSTOM_INSTRUCTIONS_DIRS set."""
+        """Open a supported terminal in the worktree without a shell-built path."""
+        if not self.worktree_path.is_dir():
+            return False
         system = platform.system()
         env = os.environ.copy()
         env["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"] = ".github/instructions"
-
         try:
             if system == "Darwin":
-                subprocess.Popen(  # noqa: S603
+                subprocess.Popen(
                     ["open", "-a", "Terminal", str(self.worktree_path)],
                     start_new_session=True,
                     env=env,
                 )
-            elif system == "Linux":
-                for term in ("gnome-terminal", "xterm", "konsole", "xfce4-terminal"):
-                    if shutil.which(term):
-                        subprocess.Popen(  # noqa: S603
-                            [term, "--working-directory", str(self.worktree_path)],
+                return True
+            if system == "Linux":
+                for term, options in (
+                    ("gnome-terminal", ["--working-directory", str(self.worktree_path)]),
+                    ("konsole", ["--workdir", str(self.worktree_path)]),
+                    ("xfce4-terminal", ["--working-directory", str(self.worktree_path)]),
+                    ("xterm", []),
+                ):
+                    if binary := shutil.which(term):
+                        subprocess.Popen(
+                            [binary, *options],
                             start_new_session=True,
                             env=env,
+                            cwd=self.worktree_path,
                         )
-                        break
-            elif system == "Windows":
-                subprocess.Popen(  # noqa: S603
-                    ["cmd", "/c", "start", "cmd", "/k", f"cd /d {self.worktree_path}"],
-                    start_new_session=True,
+                        return True
+                return False
+            if system == "Windows":
+                binary = shutil.which("pwsh") or shutil.which("powershell")
+                if not binary:
+                    return False
+                subprocess.Popen(
+                    [binary, "-NoLogo", "-NoExit"],
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
                     env=env,
+                    cwd=self.worktree_path,
                 )
-            return True
-        except Exception:
+                return True
+        except OSError:
             return False
+        return False
 
     def print_cd_command(self) -> str:
-        """Return a shell command the user can copy to cd into the worktree."""
-        return f"cd {self.worktree_path}"
+        """Return a shell-specific command to enter the worktree."""
+        return build_cd_command(self.worktree_path)

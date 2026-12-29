@@ -253,6 +253,7 @@ class TestListSessions:
 def _make_mock_repo(tmp_path: Path, branch_name: str = "main"):
     """Build a mock git.Repo suitable for patching."""
     mock_repo = MagicMock()
+    mock_repo.__enter__.return_value = mock_repo
     mock_repo.commit.return_value.hexsha = "a" * 40
     mock_repo.working_tree_dir = str(tmp_path)
     mock_repo.head.is_detached = False

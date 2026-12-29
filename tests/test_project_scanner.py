@@ -217,8 +217,7 @@ class TestProjectScannerDetection:
         _make_ios_project(tmp_path)
         scanner = ProjectScanner(tmp_path)
         info = scanner.scan()
-        # Either MONOREPO or ANDROID/IOS — both are valid detections
-        assert info.project_type in (ProjectType.MONOREPO, ProjectType.ANDROID, ProjectType.IOS)
+        assert info.project_type == ProjectType.MONOREPO
 
     def test_unknown_project_returns_unknown(self, tmp_path):
         scanner = ProjectScanner(tmp_path)

@@ -167,7 +167,7 @@ class ProjectScanner:
 
         scores: dict[ProjectType, float] = {}
         if is_android and is_ios:
-            scores[ProjectType.MONOREPO] = 0.75
+            scores[ProjectType.MONOREPO] = 0.95
         if is_android:
             scores[ProjectType.ANDROID] = 0.90
         if is_ios:

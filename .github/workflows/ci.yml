@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: constraints.txt
 
       - name: Install dependencies
         # ruff comes from the [dev] extra so its version bound lives in
@@ -44,7 +44,7 @@ jobs:
         run: ruff format --check src/ tests/
 
   test:
-    name: ${{ matrix.os == 'ubuntu-latest' && format('Tests (Python {0})', matrix.python-version) || format('Tests (Windows, Python {0})', matrix.python-version) }}
+    name: ${{ matrix.os == 'ubuntu-latest' && format('Tests (Python {0})', matrix.python-version) || format('Tests ({0}, Python {1})', matrix.os == 'windows-latest' && 'Windows' || 'macOS', matrix.python-version) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     needs: lint
@@ -58,6 +58,8 @@ jobs:
         include:
           - os: windows-latest
             python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -67,10 +69,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: constraints.txt
 
       - name: Install dependencies
         run: pip install -e ".[dev]" -c constraints.txt
 
       - name: Run tests
         run: pytest tests/ -q --tb=short --cov=koteguard --cov-report=term-missing --cov-fail-under=88
+
+  installed-smoke:
+    uses: ./.github/workflows/installed-smoke.yml

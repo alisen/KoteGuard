@@ -12,7 +12,7 @@ coverage==7.15.0
     # via pytest-cov
 gitdb==4.0.12
     # via gitpython
-gitpython==3.1.50
+gitpython==3.2.1
     # via koteguard (pyproject.toml)
 iniconfig==2.3.0
     # via pytest

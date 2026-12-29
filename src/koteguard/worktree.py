@@ -103,26 +103,32 @@ class WorktreeEngine:
         Returns a populated SessionMeta.
         """
         cfg = load_global_config()
-        repo = self._get_repo()
-        project_root = Path(repo.working_tree_dir)
+        with self._get_repo() as repo:
+            project_root = Path(repo.working_tree_dir)
 
-        if not session_id:
-            session_id = str(uuid.uuid4())[:8]
-        timestamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S")
-        project_slug = _slugify(project_root.name)
-        branch_name = f"kote/{session_id}-{_slugify(task_description)[:30]}"
+            if not session_id:
+                session_id = str(uuid.uuid4())[:8]
+            if _session_meta_path(session_id).exists():
+                raise ValueError("Session ID already exists")
+            timestamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S")
+            project_slug = _slugify(project_root.name)
+            branch_name = f"kote/{session_id}-{_slugify(task_description)[:30]}"
 
-        worktree_path = Path(cfg.worktrees_dir) / project_slug / f"{session_id}-{timestamp}"
-        worktree_path.parent.mkdir(parents=True, exist_ok=True)
+            worktree_path = (
+                Path(cfg.worktrees_dir).expanduser().resolve()
+                / project_slug
+                / f"{session_id}-{timestamp}"
+            )
+            worktree_path.parent.mkdir(parents=True, exist_ok=True)
 
-        if base_branch is None:
-            if repo.head.is_detached:
-                base_branch = "HEAD"
-            else:
-                base_branch = repo.active_branch.name
+            if base_branch is None:
+                if repo.head.is_detached:
+                    base_branch = "HEAD"
+                else:
+                    base_branch = repo.active_branch.name
 
-        base_commit = repo.commit(base_branch).hexsha
-        repo.git.worktree("add", "-b", branch_name, str(worktree_path), base_branch)
+            base_commit = repo.commit(base_branch).hexsha
+            repo.git.worktree("add", "-b", branch_name, str(worktree_path), base_branch)
 
         meta = SessionMeta(
             session_id=session_id,
@@ -319,7 +325,7 @@ class WorktreeEngine:
             )
             if committed_stubs:
                 raise CleanupError(
-                    f"Committed KoteGuard placeholder paths: {sorted(committed_stubs)!r}; "
+                    f"Committed KoteGuard placeholder or session-only guidance paths: {sorted(committed_stubs)!r}; "
                     "remove them from the commit before accepting."
                 )
             history_dir = self._history_dir(meta.project_root, session_id)

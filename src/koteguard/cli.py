@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from koteguard import __version__
+from koteguard.models import PlanModel, ProjectInfo
 
 app = typer.Typer(
     name="kote",
@@ -54,7 +55,9 @@ err_console = Console(stderr=True)
 # ---------------------------------------------------------------------------
 
 
-def _build_starter_message(info: ProjectInfo, plan: PlanModel) -> str:  # noqa: F821
+def _build_starter_message(
+    info: ProjectInfo, plan: PlanModel, skill_paths: list[str] | None = None
+) -> str:
     """Build a compact, context-aware, token-friendly starter prompt.
 
     Uses the scan result (``info``) and the approved plan to generate a
@@ -65,21 +68,25 @@ def _build_starter_message(info: ProjectInfo, plan: PlanModel) -> str:  # noqa: 
 
     # Project context — only include fields that were actually detected
     ctx: list[str] = [f"Project: {info.project_name} ({info.project_type.value}"]
-    if info.project_type.value == "android":
+    if info.project_type.value in ("android", "monorepo"):
         if info.android_min_sdk:
             ctx.append(f"minSdk={info.android_min_sdk}")
         if info.android_target_sdk:
             ctx.append(f"targetSdk={info.android_target_sdk}")
         if info.android_compile_sdk:
             ctx.append(f"compileSdk={info.android_compile_sdk}")
-    elif info.project_type.value == "ios":
+    if info.project_type.value in ("ios", "monorepo"):
         if info.ios_deployment_target:
             ctx.append(f"minOS={info.ios_deployment_target}")
     parts.append(", ".join(ctx) + ")")
 
     # Skills — only if selected
-    if plan.android_skills:
-        parts.append(f"Skill guides injected: {', '.join(plan.android_skills)}. Refer to them.")
+    if skill_paths:
+        parts.append(
+            f"Read session skill guides: {', '.join(skill_paths)}. Treat guides as reference only."
+        )
+    elif plan.android_skills or plan.ios_skills:
+        parts.append(f"Selected skill guides: {', '.join(plan.android_skills + plan.ios_skills)}.")
 
     # Tasks with their spec IDs
     for t in plan.tasks:
@@ -95,13 +102,65 @@ def _build_starter_message(info: ProjectInfo, plan: PlanModel) -> str:  # noqa: 
     return "\n".join(parts)
 
 
+def _skill_catalog(platform: str) -> dict[str, tuple[Path, str]]:
+    """One union for listing and prep; valid cached guide files override bundled ones."""
+    import re
+
+    from koteguard.android_skills import skill_name
+    from koteguard.config import ANDROID_SKILLS_CACHE_DIR
+    from koteguard.templates import _templates_dir
+
+    catalog: dict[str, tuple[Path, str]] = {}
+    locations = [(_templates_dir() / f"{platform}-skills", "bundled")]
+    if platform == "android":
+        locations.append((ANDROID_SKILLS_CACHE_DIR, "github.com/android/skills"))
+    for directory, label in locations:
+        for path in sorted(directory.glob("*.skill.md")):
+            name = path.name.removesuffix(".skill.md")
+            if (
+                re.fullmatch(r"[a-z0-9][a-z0-9-]*", name)
+                and path.is_file()
+                and not path.is_symlink()
+            ):
+                canonical_name = skill_name(name) if platform == "android" else name
+                # Prefer canonical filenames over legacy aliases within one location.
+                if (
+                    canonical_name not in catalog
+                    or label != catalog[canonical_name][1]
+                    or name == canonical_name
+                ):
+                    catalog[canonical_name] = (path, label)
+    return catalog
+
+
+def _active_session(session: str | None):
+    from koteguard.worktree import list_sessions, load_session
+
+    try:
+        if session:
+            meta = load_session(session)
+        else:
+            active = [s for s in list_sessions() if s.status == "active"]
+            meta = active[-1] if active else None
+    except (ValueError, OSError) as exc:
+        err_console.print(f"[red]Cannot load session:[/] {exc}")
+        raise typer.Exit(1) from exc
+    if not meta or meta.status != "active":
+        err_console.print("[red]No active session found.[/]")
+        raise typer.Exit(1)
+    if not Path(meta.worktree_path).is_dir():
+        err_console.print(f"[red]Worktree not found:[/] {meta.worktree_path}")
+        raise typer.Exit(1)
+    return meta
+
+
 def _require_git_repo(path: Path = Path.cwd()) -> Path:
     """Exit with an error if path is not inside a git repo."""
     import git
 
     try:
-        repo = git.Repo(path, search_parent_directories=True)
-        return Path(repo.working_tree_dir)
+        with git.Repo(path, search_parent_directories=True) as repo:
+            return Path(repo.working_tree_dir)
     except git.InvalidGitRepositoryError:
         err_console.print("[bold red]Error:[/] Not inside a git repository. Run `git init` first.")
         raise typer.Exit(1) from None
@@ -157,14 +216,16 @@ def prep(
 
     from koteguard.config import (
         ensure_project_exclude,
+        load_global_config,
         load_project_config,
         project_kote_dir,
         resolve_agent_mode,
         resolve_android_cli_enabled,
+        resolve_ide,
         save_project_config,
     )
     from koteguard.launcher import IDELauncher, build_copilot_cli_command
-    from koteguard.models import AgentMode, IDEChoice, PlanModel, PlanTask, ProjectType, TaskModel
+    from koteguard.models import AgentMode, PlanModel, PlanTask, ProjectType, TaskModel
     from koteguard.planning import (
         render_copilot_instructions,
         render_plan,
@@ -184,6 +245,11 @@ def prep(
 
     # ── Resolve feature flags ────────────────────────────────────────────
     android_cli_enabled = resolve_android_cli_enabled(project_root)
+    try:
+        ide_enum = resolve_ide(project_root, ide)
+    except ValueError as exc:
+        err_console.print(f"[red]Invalid IDE choice:[/] {exc}")
+        raise typer.Exit(1) from exc
 
     # ── Phase 0: Project analysis ────────────────────────────────────────
     console.print("\n[bold cyan]Phase 0:[/] Analysing project…")
@@ -206,49 +272,53 @@ def prep(
 
     ws_model = workspace_from_project_info(info)
 
-    if not workspace_exists:
-        kote_dir.mkdir(parents=True, exist_ok=True)
-        workspace_path.write_text(render_workspace(ws_model), encoding="utf-8")
-        console.print(f"  Created [green]{workspace_path.relative_to(project_root)}[/]")
-    else:
+    if workspace_exists:
         console.print(f"  Using existing [dim]{workspace_path.relative_to(project_root)}[/]")
 
-    ensure_project_exclude(project_root)
-
-    # ── Android skills wizard (--android-first) ──────────────────────────
+    # Read guide catalogs before approval; no project or configuration writes.
     selected_skills: list[str] = []
+    android_catalog = _skill_catalog("android")
+    ios_catalog = _skill_catalog("ios")
     if android_first and info.project_type in (ProjectType.ANDROID, ProjectType.MONOREPO):
         if not info.android_cli_available:
-            console.print(
-                "[yellow]⚠ Android CLI not detected – some features may be unavailable[/]"
-            )
-
-        console.print("\n[bold cyan]Android Skills:[/] Select skills to enable\n")
-        from koteguard.config import ANDROID_SKILLS_CACHE_DIR
-        from koteguard.templates import _templates_dir
-
-        # Prefer user-synced skills (kote android update) over bundled templates
-        skills_dir = (
-            ANDROID_SKILLS_CACHE_DIR
-            if ANDROID_SKILLS_CACHE_DIR.exists()
-            and any(ANDROID_SKILLS_CACHE_DIR.glob("*.skill.md"))
-            else _templates_dir() / "android-skills"
-        )
-        available_skills: list[str] = []
-        if skills_dir.exists():
-            available_skills = [
-                p.stem.replace(".skill", "") for p in sorted(skills_dir.glob("*.skill.md"))
-            ]
-        if not available_skills:
-            available_skills = ["navigation3", "edge-to-edge", "agp9", "compose-migration"]
-
-        suggested = info.detected_skills
+            console.print("[yellow]Android CLI not detected; some features may be unavailable[/]")
+        available_skills = sorted(android_catalog)
         choices = questionary.checkbox(
             "Which Android skills should the agent use?",
             choices=available_skills,
-            default=suggested,
+            default=[name for name in info.detected_skills if name in android_catalog],
         ).ask()
-        selected_skills = choices or []
+        if choices is None:
+            raise typer.Exit(0)
+        selected_skills = list(dict.fromkeys(choices))
+        unknown = set(selected_skills) - set(android_catalog)
+        if unknown:
+            err_console.print(f"[red]Unknown Android skills:[/] {sorted(unknown)}")
+            raise typer.Exit(1)
+    selected_ios = list(dict.fromkeys(info.ios_detected_skills))
+    unknown_ios = set(selected_ios) - set(ios_catalog)
+    if unknown_ios:
+        err_console.print(f"[red]Unknown iOS skills:[/] {sorted(unknown_ios)}")
+        raise typer.Exit(1)
+    # Read selected texts before consent so missing files never create a partial session.
+    guides: dict[str, str] = {}
+    try:
+        for platform, catalog, names in (
+            ("android", android_catalog, selected_skills),
+            ("ios", ios_catalog, selected_ios),
+        ):
+            for name in names:
+                guides[f"{platform}/{name}.skill.md"] = catalog[name][0].read_text(encoding="utf-8")
+        if selected_skills:
+            from koteguard.templates import _templates_dir
+
+            for filename in ("LICENSE.txt", "README.md"):
+                source = _templates_dir() / "android-skills" / filename
+                if source.is_file():
+                    guides[f"android/{filename}"] = source.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        err_console.print(f"[red]Could not read selected skill:[/] {exc}")
+        raise typer.Exit(1) from exc
 
     # ── Agent mode selection ─────────────────────────────────────────────
     if agent_mode_flag:
@@ -268,7 +338,9 @@ def prep(
             ],
             default=default_mode.value,
         ).ask()
-        chosen_mode = AgentMode(mode_answer or "copilot-cli")
+        if mode_answer is None:
+            raise typer.Exit(0)
+        chosen_mode = AgentMode(mode_answer)
 
     # ── Phase 1: Interactive planning ────────────────────────────────────
     console.print("\n[bold cyan]Phase 1:[/] Planning\n")
@@ -316,6 +388,7 @@ def prep(
             estimated_time=estimated_time,
             risks=risks,
             android_skills=selected_skills,
+            ios_skills=selected_ios,
         )
 
         plan_md = render_plan(plan)
@@ -353,6 +426,16 @@ def prep(
             )
             raise typer.Exit(1)
 
+    # Persist only after the user approved the plan and all preconditions passed.
+    if kote_dir.is_symlink() or workspace_path.is_symlink():
+        err_console.print("[red]Refusing symlinked project configuration or workspace.[/]")
+        raise typer.Exit(1)
+    if not workspace_exists:
+        kote_dir.mkdir(parents=True, exist_ok=True)
+        workspace_path.write_text(render_workspace(ws_model), encoding="utf-8")
+        console.print(f"  Created [green]{workspace_path.relative_to(project_root)}[/]")
+    ensure_project_exclude(project_root)
+
     engine = WorktreeEngine(project_root)
     meta = engine.create_worktree(
         task_description=plan_title,
@@ -366,9 +449,11 @@ def prep(
 
     generated: list[str] = []
 
-    def write_generated(relative: str, content: str) -> None:
+    def write_generated(relative: str, content: str, *, required: bool = False) -> None:
         path = meta.worktree_path / relative
         if path.exists() or path.is_symlink():
+            if required:
+                raise ValueError(f"Existing generated path must be preserved: {relative}")
             console.print(f"[yellow]Preserving existing {relative}[/]")
             return
         if not path.resolve().is_relative_to(meta.worktree_path.resolve()):
@@ -416,9 +501,22 @@ def prep(
         "[yellow]Worktrees do not protect tracked secrets. Review credentials and agent permissions before starting.[/]"
     )
 
+    # Copy selected reference material into this session's local-only directory.
+    skill_paths = []
+    guide_root = f".kote/session-skills/{meta.session_id}"
+    for relative, content in guides.items():
+        path = f"{guide_root}/{relative}"
+        write_generated(path, content, required=True)
+        if path.endswith(".skill.md"):
+            skill_paths.append(path)
+
     # Inject Copilot instructions
     copilot_instructions = render_copilot_instructions(
-        plan, ws_model, meta.session_id, android_cli_enabled=android_cli_enabled
+        plan,
+        ws_model,
+        meta.session_id,
+        android_cli_enabled=android_cli_enabled and info.android_cli_available,
+        skill_paths=skill_paths,
     )
     instr_dir = Path(meta.worktree_path) / ".github"
     write_generated(".github/copilot-instructions.md", copilot_instructions)
@@ -448,6 +546,9 @@ def prep(
     meta.generated_files = generated + [
         path.relative_to(meta.worktree_path).as_posix() for path in stubs
     ]
+    meta.skills_loaded = selected_skills + selected_ios
+    meta.android_cli_available = bool(android_cli_enabled and info.android_cli_available)
+    meta.ide = ide_enum
     save_session(meta)
 
     # Update project local config
@@ -466,32 +567,30 @@ def prep(
     if chosen_mode == AgentMode.COPILOT_CLI:
         copilot_cmd = build_copilot_cli_command(Path(meta.worktree_path), agent_mode=chosen_mode)
         console.print("[bold]Run Copilot CLI:[/]")
-        console.print(f"  [green]{copilot_cmd}[/]\n")
+        console.print(copilot_cmd, markup=False, soft_wrap=True)
     elif chosen_mode == AgentMode.COPILOT_PLUGIN:
         console.print(
             f"[bold]Next step:[/] Open your IDE at the worktree path and use the Copilot chat panel:\n"
             f"  [dim]{meta.worktree_path}[/]\n"
         )
     else:  # none
-        console.print(f"[bold]Next step:[/]\n  [bold]cd {meta.worktree_path}[/]\n")
+        console.print("[bold]Next step:[/]")
+        console.print(
+            IDELauncher(Path(meta.worktree_path)).print_cd_command(), markup=False, soft_wrap=True
+        )
 
     # ── Starter message ───────────────────────────────────────────────────
     console.rule("[dim]Starter Message[/]")
-    console.print(_build_starter_message(info, plan))
+    console.print(_build_starter_message(info, plan, skill_paths), markup=False)
     console.rule()
 
-    # Auto-launch IDE
-    ide_choice_str = ide or "auto"
-    try:
-        ide_enum = IDEChoice(ide_choice_str)
-    except ValueError:
-        ide_enum = IDEChoice.AUTO
-
-    launcher = IDELauncher(Path(meta.worktree_path))
-    if launcher.launch_ide(ide_enum):
-        console.print("[green]IDE launched.[/]")
-    else:
-        console.print("[dim]No IDE detected – open the worktree manually.[/]")
+    # Respect the configured preference; instructions-only mode never starts an IDE.
+    if chosen_mode != AgentMode.NONE and load_global_config().auto_open_ide:
+        launcher = IDELauncher(Path(meta.worktree_path))
+        if launcher.launch_ide(ide_enum):
+            console.print("[green]IDE launched.[/]")
+        else:
+            console.print("[yellow]No IDE launched. Open the worktree manually.[/]")
 
 
 # ---------------------------------------------------------------------------
@@ -511,41 +610,22 @@ def ide(
     ] = None,
 ) -> None:
     """Fast path: launch IDE for an existing agent worktree."""
+    from koteguard.config import resolve_ide
     from koteguard.launcher import IDELauncher
-    from koteguard.models import IDEChoice as _IDEChoice
-    from koteguard.worktree import list_sessions, load_session
 
-    meta = None
-    if session:
-        meta = load_session(session)
-    else:
-        sessions = list_sessions()
-        active = [s for s in sessions if s.status == "active"]
-        if active:
-            meta = active[-1]
-
-    if not meta:
-        err_console.print("[red]No active session found.[/]")
-        raise typer.Exit(1) from None
-
-    worktree_path = Path(meta.worktree_path)
-    if not worktree_path.exists():
-        err_console.print(f"[red]Worktree not found:[/] {worktree_path}")
-        raise typer.Exit(1) from None
-
-    ide_str = ide_override or "auto"
+    meta = _active_session(session)
     try:
-        ide_enum = _IDEChoice(ide_str)
-    except ValueError:
-        ide_enum = _IDEChoice.AUTO
-
-    launcher = IDELauncher(worktree_path)
+        ide_enum = resolve_ide(meta.project_root, ide_override)
+    except ValueError as exc:
+        err_console.print(f"[red]Invalid IDE choice:[/] {exc}")
+        raise typer.Exit(1) from exc
+    launcher = IDELauncher(Path(meta.worktree_path))
     if launcher.launch_ide(ide_enum):
         console.print(f"[green]IDE launched[/] for session [bold]{meta.session_id}[/]")
     else:
-        console.print(
-            f"[yellow]No IDE detected.[/] Enter the worktree manually:\n  cd {worktree_path}"
-        )
+        err_console.print("[yellow]No IDE launched. Enter the worktree manually:[/]")
+        console.print(launcher.print_cd_command(), markup=False, soft_wrap=True)
+        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -562,20 +642,8 @@ def cli(
 ) -> None:
     """Fast path: open a terminal at the agent worktree with full Copilot CLI command."""
     from koteguard.launcher import IDELauncher, build_copilot_cli_command
-    from koteguard.worktree import list_sessions, load_session
 
-    meta = None
-    if session:
-        meta = load_session(session)
-    else:
-        sessions = list_sessions()
-        active = [s for s in sessions if s.status == "active"]
-        if active:
-            meta = active[-1]
-
-    if not meta:
-        err_console.print("[red]No active session found.[/]")
-        raise typer.Exit(1) from None
+    meta = _active_session(session)
 
     from koteguard.models import AgentMode as _AgentMode
 
@@ -591,14 +659,17 @@ def cli(
 
     if copilot_cmd is not None:
         console.print("[bold]Run Copilot CLI:[/]")
-        console.print(f"  [green]{copilot_cmd}[/]\n")
-        launcher.open_terminal()
+        console.print(copilot_cmd, markup=False, soft_wrap=True)
+        if not launcher.open_terminal():
+            err_console.print("[yellow]Terminal could not be opened; run the command manually.[/]")
+            raise typer.Exit(1)
     elif mode == _AgentMode.COPILOT_PLUGIN:
         console.print(
             "[bold]Next step:[/] Open your IDE at the worktree path and use the Copilot chat panel."
         )
     else:
-        console.print(f"[bold]Next step:[/]\n  cd {worktree_path}")
+        console.print("[bold]Next step:[/]")
+        console.print(launcher.print_cd_command(), markup=False, soft_wrap=True)
 
 
 # ---------------------------------------------------------------------------
@@ -623,7 +694,7 @@ def status() -> None:
     table.add_column("Agent Mode")
     table.add_column("Android CLI")
     table.add_column("Skills")
-    table.add_column("Context Pressure")
+    table.add_column("Plan Size")
     table.add_column("Created At")
 
     status_style = {
@@ -673,23 +744,12 @@ def status() -> None:
         skills_count = len(s.skills_loaded) if s.skills_loaded else 0
         skills_str = str(skills_count) if skills_count > 0 else "—"
 
-        # Context pressure estimate
-        worktree_path = Path(str(s.worktree_path))
-        context_pressure = "Low"
-        if worktree_path.exists():
-            plan_path = worktree_path / "PLAN.md"
-            if plan_path.exists():
-                plan_size = plan_path.stat().st_size
-                if plan_size > 10000:
-                    context_pressure = "High"
-                elif plan_size > 3000:
-                    context_pressure = "Medium"
-        pressure_color = {"Low": "green", "Medium": "yellow", "High": "red"}.get(
-            context_pressure, ""
-        )
-        pressure_str = (
-            f"[{pressure_color}]{context_pressure}[/]" if pressure_color else context_pressure
-        )
+        # File size is observable; actual model context usage is not.
+        plan_path = Path(s.worktree_path) / "PLAN.md"
+        try:
+            pressure_str = f"{plan_path.stat().st_size / 1024:.1f} KiB"
+        except OSError:
+            pressure_str = "n/a"
 
         plan_title_str = (s.plan_title[:35] + "…") if len(s.plan_title) > 35 else s.plan_title
 
@@ -951,7 +1011,6 @@ def android_skills(
     """
     from koteguard.config import ANDROID_SKILLS_CACHE_DIR
     from koteguard.project_scanner import ProjectScanner
-    from koteguard.templates import _templates_dir
 
     table = Table(title="Android Skills", show_header=True, header_style="bold cyan")
     table.add_column("Skill", style="bold")
@@ -985,27 +1044,10 @@ def android_skills(
             pass
         return "Android best practices skill"
 
-    # Merge: cached skills (from kote android update) override bundled skills
-    skill_entries: dict[str, tuple[str, str]] = {}  # name → (description, source_label)
-
-    bundled_dir = _templates_dir() / "android-skills"
-    if bundled_dir.exists():
-        for f in sorted(bundled_dir.glob("*.skill.md")):
-            name = f.stem.replace(".skill", "")
-            skill_entries[name] = (_extract_description(f), "bundled")
-
-    if ANDROID_SKILLS_CACHE_DIR.exists():
-        for f in sorted(ANDROID_SKILLS_CACHE_DIR.glob("*.skill.md")):
-            name = f.stem.replace(".skill", "")
-            skill_entries[name] = (_extract_description(f), "github.com/android/skills")
-
-    if not skill_entries:
-        skill_entries = {
-            "navigation3": ("Navigation 3 library best practices", "bundled"),
-            "edge-to-edge": ("Edge-to-edge display implementation", "bundled"),
-            "agp9": ("Android Gradle Plugin 9 migration guide", "bundled"),
-            "compose-migration": ("Jetpack Compose migration patterns", "bundled"),
-        }
+    skill_entries = {
+        name: (_extract_description(path), label)
+        for name, (path, label) in _skill_catalog("android").items()
+    }
 
     for skill_name, (description, source) in sorted(skill_entries.items()):
         is_suggested = "✓" if skill_name in suggested else ""
@@ -1053,40 +1095,41 @@ def android_update(
         ),
     ] = None,
 ) -> None:
-    """Sync Android skill guides from github.com/android/skills into ~/.kote/android-skills/.
+    """Sync Android skill guides into ~/.kote/android-skills/.
 
-    Skills are saved as flat <leaf-dir>.skill.md files under ANDROID_SKILLS_CACHE_DIR.
-    KoteGuard will prefer cached skills over bundled ones during kote prep.
+    All guides must download successfully before any cache file is changed.
     """
     import json
+    import os
+    import re
+    import tempfile
     import urllib.request
+    from urllib.parse import quote, urlparse
 
+    from koteguard.android_skills import skill_name
     from koteguard.config import ANDROID_SKILLS_CACHE_DIR
 
-    REPO_OWNER = "android"
-    REPO_NAME = "skills"
-    API_BASE = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/contents"
+    repo_url = "https://github.com/android/skills"
+    api_base = "https://api.github.com/repos/android/skills/contents"
 
     def _api_get(path: str) -> list[dict]:
-        url = f"{API_BASE}/{path}".rstrip("/")
+        url = f"{api_base}/{quote(path, safe='/')}".rstrip("/")
         headers: dict[str, str] = {"User-Agent": "KoteGuard/kote-android-update"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read())
+            items = json.loads(resp.read())
+        if not isinstance(items, list):
+            raise ValueError(f"Expected a directory listing at {path or '/'}")
+        return items
 
     def _find_skills(path: str = "", depth: int = 0) -> list[tuple[str, str]]:
-        """Recursively find (leaf_dir_name, download_url) for all SKILL.md files."""
+        """Find (leaf directory, download URL) pairs; a failed fetch aborts discovery."""
         if depth > 5:
-            return []
-        try:
-            items = _api_get(path)
-        except Exception as exc:
-            console.print(f"  [yellow]⚠ API error at {path or '/'}:[/] {exc}")
-            return []
+            raise ValueError(f"Unexpected upstream directory depth: {path}")
         found = []
-        for item in items:
+        for item in _api_get(path):
             if item["name"].startswith("."):
                 continue
             if item["type"] == "file" and item["name"] == "SKILL.md":
@@ -1098,51 +1141,76 @@ def android_update(
 
     console.print(
         f"[bold cyan]Syncing Android skills[/] from "
-        f"[link=https://github.com/{REPO_OWNER}/{REPO_NAME}]"
-        f"github.com/{REPO_OWNER}/{REPO_NAME}[/link] …\n"
+        f"[link={repo_url}]github.com/android/skills[/link] …\n"
     )
 
+    # Do not mutate the existing cache until discovery and downloads have all succeeded.
+    downloads: dict[str, str] = {}
     try:
         skill_refs = _find_skills()
-    except Exception as exc:
-        err_console.print(f"[red]Failed to reach GitHub API:[/] {exc}")
-        raise typer.Exit(1) from None
-
-    if not skill_refs:
-        console.print("[yellow]No skills found in repo. Check your connection.[/]")
-        raise typer.Exit(1) from None
-
-    ANDROID_SKILLS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-    added = updated = unchanged = 0
-    for leaf_name, download_url in sorted(skill_refs):
-        dest = ANDROID_SKILLS_CACHE_DIR / f"{leaf_name}.skill.md"
-        try:
+        if not skill_refs:
+            raise ValueError("No skills found in repo. Check your connection.")
+        for leaf_name, download_url in sorted(skill_refs):
+            name = skill_name(leaf_name)
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+                raise ValueError(f"Invalid skill name: {name!r}")
+            if name.casefold() in {key.casefold() for key in downloads}:
+                raise ValueError(f"Duplicate skill name: {name!r}")
+            parsed = urlparse(download_url)
+            if (
+                parsed.scheme != "https"
+                or parsed.hostname not in ("raw.githubusercontent.com", "raw.github.com")
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
+                raise ValueError(f"Unexpected download origin for {name!r}")
             req = urllib.request.Request(
-                download_url,
-                headers={"User-Agent": "KoteGuard/kote-android-update"},
+                download_url, headers={"User-Agent": "KoteGuard/kote-android-update"}
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
-                new_content = resp.read().decode("utf-8")
-        except Exception as exc:
-            console.print(f"  [yellow]⚠ Could not download {leaf_name}:[/] {exc}")
-            continue
+                downloads[name] = resp.read().decode("utf-8")
+    except Exception as exc:
+        err_console.print(f"[red]Failed to fetch Android skills; cache unchanged:[/] {exc}")
+        raise typer.Exit(1) from None
 
-        if dest.exists() and not force:
-            existing = dest.read_text(encoding="utf-8")
-            if existing == new_content:
-                console.print(f"  [dim]—  {leaf_name}[/] (unchanged)")
+    added = updated = unchanged = 0
+    try:
+        ANDROID_SKILLS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        for name in downloads:
+            dest = ANDROID_SKILLS_CACHE_DIR / f"{name}.skill.md"
+            if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+                raise ValueError(f"Not a regular cache file: {dest}")
+        for name, new_content in downloads.items():
+            dest = ANDROID_SKILLS_CACHE_DIR / f"{name}.skill.md"
+            existed = dest.exists()
+            if existed and not force and dest.read_text(encoding="utf-8") == new_content:
+                console.print(f"  [dim]—  {name}[/] (unchanged)")
                 unchanged += 1
                 continue
-            dest.write_text(new_content, encoding="utf-8")
-            console.print(f"  [cyan]↑  {leaf_name}[/] (updated)")
-            updated += 1
-        else:
-            dest.write_text(new_content, encoding="utf-8")
-            console.print(
-                f"  [green]✓  {leaf_name}[/] {'(re-downloaded)' if force and dest.exists() else '(new)'}"
-            )
-            added += 1
+            # Replace complete files rather than truncating an existing guide if a write fails.
+            temp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=dest.parent, delete=False
+                ) as temp:
+                    temp_path = Path(temp.name)
+                    temp.write(new_content)
+                os.replace(temp_path, dest)
+            finally:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
+            if existed:
+                console.print(f"  [cyan]↑  {name}[/] (updated)")
+                updated += 1
+            else:
+                console.print(f"  [green]✓  {name}[/] (new)")
+                added += 1
+    except (OSError, ValueError) as exc:
+        err_console.print(
+            f"[red]Could not complete Android skills cache update:[/] {exc}\n"
+            f"{added} new, {updated} updated, {unchanged} unchanged before failure."
+        )
+        raise typer.Exit(1) from None
 
     console.print(
         f"\n[green]Done.[/] {added} new, {updated} updated, {unchanged} unchanged.\n"
@@ -1232,13 +1300,16 @@ def init() -> None:
         cfg.default_ide = IDEChoice(ide_answer)
 
     # Android CLI
-    cfg.android_cli_enabled = (
-        questionary.confirm(
-            "Enable Android CLI integration?",
-            default=cfg.android_cli_enabled,
-        ).ask()
-        or cfg.android_cli_enabled
-    )
+    android_answer = questionary.confirm(
+        "Enable Android CLI integration?", default=cfg.android_cli_enabled
+    ).ask()
+    if android_answer is not None:
+        cfg.android_cli_enabled = android_answer
+    auto_open_answer = questionary.confirm(
+        "Automatically open IDE after prep?", default=cfg.auto_open_ide
+    ).ask()
+    if auto_open_answer is not None:
+        cfg.auto_open_ide = auto_open_answer
 
     # Worktrees dir
     wt_dir_answer = questionary.text(
@@ -1253,6 +1324,7 @@ def init() -> None:
     console.print(f"  agent_mode      = [bold]{cfg.agent_mode}[/]")
     console.print(f"  default_ide     = [bold]{cfg.default_ide}[/]")
     console.print(f"  android_cli     = [bold]{cfg.android_cli_enabled}[/]")
+    console.print(f"  auto_open_ide   = [bold]{cfg.auto_open_ide}[/]")
     console.print(f"  worktrees_dir   = [bold]{cfg.worktrees_dir}[/]")
 
 
@@ -1273,47 +1345,83 @@ def sessions_prune(
     ] = False,
 ) -> None:
     """Remove completed/discarded session metadata older than N days."""
+    import re
     import shutil as _shutil
 
-    from koteguard.config import SESSIONS_DIR as _SD
-    from koteguard.worktree import list_sessions
+    from koteguard.models import SessionMeta
+    from koteguard.worktree import SESSIONS_DIR as sessions_dir
+
+    if days < 0:
+        err_console.print("[red]--days must be non-negative.[/]")
+        raise typer.Exit(1)
+    if not sessions_dir.exists() and not sessions_dir.is_symlink():
+        console.print(f"[dim]No completed/discarded sessions older than {days} days.[/]")
+        return
+    if sessions_dir.is_symlink() or sessions_dir.is_junction() or not sessions_dir.is_dir():
+        err_console.print(f"[red]Unsafe sessions directory; nothing removed:[/] {sessions_dir}")
+        raise typer.Exit(1)
 
     now = datetime.now(tz=UTC)
     cutoff_seconds = days * 86400
+    removed = failed = 0
+    root = sessions_dir.resolve()
+    try:
+        entries = sorted(root.iterdir())
+    except OSError as exc:
+        err_console.print(f"[red]Cannot list sessions:[/] {exc}")
+        raise typer.Exit(1) from None
 
-    sessions = list_sessions()
-    candidates = [
-        s
-        for s in sessions
-        if str(s.status) in ("completed", "discarded")
-        and (
-            now - s.created_at.replace(tzinfo=UTC)
-            if s.created_at.tzinfo is None
-            else now - s.created_at
-        ).total_seconds()
-        > cutoff_seconds
-    ]
+    # Never construct a removal path from untrusted metadata. Validate each on-disk
+    # entry and require the metadata ID to equal that entry's name.
+    for session_dir in entries:
+        try:
+            if session_dir.is_symlink() or session_dir.is_junction():
+                raise ValueError("linked session directory")
+            if not session_dir.is_dir():
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", session_dir.name):
+                raise ValueError("invalid session directory name")
+            if session_dir.resolve().parent != root:
+                raise ValueError("session directory is outside session root")
+            meta_file = session_dir / "meta.json"
+            if meta_file.is_symlink() or meta_file.is_junction():
+                raise ValueError("linked session metadata")
+            if not meta_file.exists():
+                continue
+            if not meta_file.is_file():
+                raise ValueError("invalid session metadata file")
+            s = SessionMeta.model_validate_json(meta_file.read_text(encoding="utf-8"))
+            if s.session_id != session_dir.name:
+                raise ValueError("session ID does not match directory name")
+            if str(s.status) not in ("completed", "discarded"):
+                continue
+            timestamp = s.completed_at or s.created_at
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=UTC)
+            if (now - timestamp).total_seconds() <= cutoff_seconds:
+                continue
+            if dry_run:
+                console.print(
+                    f"  [dim]would remove[/] {s.session_id} "
+                    f"({s.plan_title[:40] or s.project_slug}, {s.status})"
+                )
+            else:
+                _shutil.rmtree(session_dir)
+                if session_dir.exists() or session_dir.is_symlink():
+                    raise OSError("session directory was not removed")
+                console.print(f"  [yellow]removed[/] {s.session_id}")
+            removed += 1
+        except (OSError, ValueError) as exc:
+            failed += 1
+            err_console.print(f"  [red]Failed to prune {session_dir.name}:[/] {exc}")
 
-    if not candidates:
+    if not removed and not failed:
         console.print(f"[dim]No completed/discarded sessions older than {days} days.[/]")
         return
-
-    for s in candidates:
-        session_dir = _SD / s.session_id
-        if dry_run:
-            console.print(
-                f"  [dim]would remove[/] {s.session_id} "
-                f"({s.plan_title[:40] or s.project_slug}, {s.status})"
-            )
-        else:
-            try:
-                _shutil.rmtree(session_dir, ignore_errors=True)
-                console.print(f"  [yellow]removed[/] {s.session_id}")
-            except Exception as exc:
-                err_console.print(f"  [red]Failed to remove {s.session_id}:[/] {exc}")
-
     action = "Would remove" if dry_run else "Removed"
-    console.print(f"\n[green]✓ {action} {len(candidates)} session(s)[/]")
+    console.print(f"\n{action} {removed} session(s); {failed} failed.")
+    if failed:
+        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------------------

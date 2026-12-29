@@ -152,6 +152,7 @@ def _make_mock_info(
     mock_info.confidence = 0.9
     mock_info.android_cli_available = android_cli
     mock_info.detected_skills = skills or []
+    mock_info.ios_detected_skills = []
     return mock_info
 
 
@@ -206,7 +207,7 @@ class TestPrepDryRun:
                 "1 hour",
                 "",
             ]
-            mock_lpc.return_value = MagicMock(last_session_id=None)
+            mock_lpc.return_value = MagicMock(last_session_id=None, default_ide=None)
             result = runner.invoke(app, ["prep", "--project", str(git_repo), "--dry-run"])
 
         assert result.exit_code == 0
@@ -434,7 +435,7 @@ class TestPrepFullPath:
             mock_checkbox = stack.enter_context(patch("questionary.checkbox"))
             stack.enter_context(patch("builtins.input", return_value=input_answer))
 
-            mock_lpc.return_value = MagicMock(last_session_id=None)
+            mock_lpc.return_value = MagicMock(last_session_id=None, default_ide=None)
             mock_select.return_value.ask.return_value = agent_mode_answer
             mock_text.return_value.ask.side_effect = text_answers
             if checkbox_answer is not None:
@@ -480,7 +481,7 @@ class TestPrepFullPath:
             ],
         )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 0, (result.output, result.exception)
         assert "Session Ready" in result.output or "Session ID" in result.output
 
     def test_prep_copilot_plugin_mode_shows_ide_message(self, git_repo: Path, tmp_path: Path):
@@ -512,7 +513,7 @@ class TestPrepFullPath:
             text_answers=["iOS feat", "Implement", "Code it", "Tests pass", "2h", ""],
         )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 0, (result.output, result.exception)
         assert (
             "IDE" in result.output
             or "chat panel" in result.output
@@ -557,7 +558,7 @@ class TestPrepFullPath:
             checkbox_answer=["navigation3"],
         )
 
-        assert result.exit_code == 0
+        assert result.exit_code == 0, (result.output, result.exception)
 
 
 # ---------------------------------------------------------------------------
@@ -621,7 +622,7 @@ class TestIdeCommand:
             patch("koteguard.launcher.IDELauncher", mock_launcher),
         ):
             result = runner.invoke(app, ["ide", "sess-z"])
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "No IDE" in result.output or "manually" in result.output.lower()
 
     def test_ide_uses_most_recent_active_when_no_session_given(self, tmp_path: Path):
@@ -648,7 +649,7 @@ class TestIdeCommand:
         ):
             result = runner.invoke(app, ["ide"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
 
     def test_ide_with_ide_override_flag(self, tmp_path: Path):
         sessions_dir = tmp_path / "sessions"
@@ -665,7 +666,7 @@ class TestIdeCommand:
         ):
             result = runner.invoke(app, ["ide", "sess-override", "--ide", "android"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
 
 
 # ---------------------------------------------------------------------------
@@ -693,7 +694,7 @@ class TestCliCommand:
             patch("koteguard.launcher.build_copilot_cli_command", mock_cmd),
             patch("koteguard.launcher.IDELauncher") as mock_launcher,
         ):
-            mock_launcher.return_value.open_terminal.return_value = None
+            mock_launcher.return_value.open_terminal.return_value = True
             result = runner.invoke(app, ["cli", "sess-cli"])
 
         assert result.exit_code == 0
@@ -744,7 +745,7 @@ class TestCliCommand:
             patch("koteguard.launcher.build_copilot_cli_command", mock_cmd),
             patch("koteguard.launcher.IDELauncher") as mock_launcher,
         ):
-            mock_launcher.return_value.open_terminal.return_value = None
+            mock_launcher.return_value.open_terminal.return_value = True
             result = runner.invoke(app, ["cli"])
 
         assert result.exit_code == 0
@@ -762,7 +763,7 @@ class TestCliCommand:
             patch("koteguard.launcher.build_copilot_cli_command", mock_cmd),
             patch("koteguard.launcher.IDELauncher") as mock_launcher,
         ):
-            mock_launcher.return_value.open_terminal.return_value = None
+            mock_launcher.return_value.open_terminal.return_value = True
             result = runner.invoke(app, ["cli", "explicit-sess"])
 
         assert result.exit_code == 0
@@ -1017,6 +1018,8 @@ class TestInitCommand:
         assert "default_ide" in result.output
         assert "android_cli" in result.output
         assert "worktrees_dir" in result.output
+        assert mock_cfg.android_cli_enabled is False
+        assert mock_cfg.auto_open_ide is False
 
     def test_init_empty_worktrees_dir_keeps_default(self):
         mock_cfg = GlobalConfig()
