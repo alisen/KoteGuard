@@ -122,7 +122,7 @@ class TestRenderPlan:
 
     def test_token_rules_section_always_present(self):
         md = render_plan(_make_plan())
-        assert "Token & Context Rules" in md
+        assert "Token & Context Suggestions" in md
 
     def test_estimated_time_in_output(self):
         md = render_plan(_make_plan(estimated_time="3 hours"))
@@ -552,10 +552,14 @@ class TestRenderCopilotInstructions:
             }
         )
         instructions = render_copilot_instructions(
-            self._plan(), ws, "sess-abc", android_cli_enabled=True
+            self._plan(),
+            ws,
+            "sess-abc",
+            android_cli_enabled=True,
+            skill_paths=[".kote/session-skills/id/android/navigation3.skill.md"],
         )
         assert "Android Agent Stack" in instructions
-        assert "navigation3" in instructions
+        assert "navigation3.skill.md" in instructions
 
     def test_android_section_absent_when_cli_disabled(self):
         ws = self._ws(

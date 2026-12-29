@@ -1,37 +1,35 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
+
+KoteGuard is in alpha. The latest release is the supported version. See [GitHub releases](https://github.com/alisen/KoteGuard/releases) for what is available to install.
 
 | Version | Supported |
 |---------|-----------|
-| 1.0.0a6 (latest) | ✅ |
-| < 1.0.0a6 | ❌ |
+| 1.0.0a7 (latest) | ✅ |
+| < 1.0.0a7 | ❌ |
 
-## Reporting a Vulnerability
+## Scope and limits
 
-**Please do not open a public GitHub issue for security vulnerabilities.**
+KoteGuard separates an agent's work into a Git worktree and checks changes before acceptance. It is not an operating-system sandbox. Worktrees share Git metadata, and the tool does not enforce filesystem, process or network restrictions.
 
-Use one of these private channels:
+Missing local signing or configuration files may have placeholders. Files already tracked in Git, environment variables and credentials accessible to the agent are not protected by those placeholders. Copilot CLI deny-tool flags are not a security boundary.
 
-- **GitHub Private Vulnerability Reporting** — click "Report a vulnerability" on the [Security tab](https://github.com/alisen/KoteGuard/security/advisories/new)
-- **Email** — [hello@koteguard.com](mailto:hello@koteguard.com)
+Use your agent's sandbox, least-privilege permissions and appropriate secret management. Review changes and run your own tests before merging. Do not rely on KoteGuard to protect production credentials or restrict access to files outside the worktree.
 
-### What to include
+## Reporting a vulnerability
 
-- Description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Suggested fix (optional)
+Please do not report an exploitable vulnerability in a public issue or PR.
 
-### Response time
+Use [GitHub Private Vulnerability Reporting](https://github.com/alisen/KoteGuard/security/advisories/new) or email [hello@koteguard.com](mailto:hello@koteguard.com).
 
-You will receive an acknowledgement within **48 hours** and a fix or mitigation plan within **7 days** for critical issues.
+Include:
 
-## Scope
+- The affected KoteGuard version and operating system.
+- A minimal reproduction using a disposable repository and dummy credentials.
+- What you expected, what actually happened and the potential impact.
+- A suggested mitigation, if you have one.
 
-KoteGuard handles:
-- Git worktree isolation
-- Sensitive file stubbing (`.jks`, `google-services.json`, `.p12`)
-- Copilot CLI command generation with `--deny-tool` flags
+Do not attach real credentials, signing files or confidential project data.
 
-Security issues in these areas are considered **high priority**.
+I prioritize issues that could expose credentials, lose work or compromise the integrity of a repository. I review reports as time permits; there is no guaranteed response time for this alpha project.

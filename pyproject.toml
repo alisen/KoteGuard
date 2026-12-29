@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "koteguard"
 version = "1.0.0a7"
-description = "KoteGuard: plan and review GitHub Copilot sessions in separate Git worktrees"
+description = "Plan and review AI-assisted Android and iOS changes in Git worktrees"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT AND Apache-2.0"
@@ -16,7 +16,7 @@ dependencies = [
     "typer>=0.12",
     "rich>=13",
     "pydantic>=2",
-    "gitpython>=3",
+    "gitpython>=3.2.1",
     "questionary>=2",
     "tomli-w>=1",
     "pyyaml>=6",

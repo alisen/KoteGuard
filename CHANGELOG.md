@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [1.0.0a7] (unreleased)
+## [1.0.0a7] - 2026-12-29
 
 ### Fixed
 - Cleanup no longer reports success after a failed merge, and preserves the session branch and worktree for recovery.
@@ -14,10 +14,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Prep leaves existing agent guidance and tracked .gitignore alone. Session-generated local files are archived on acceptance; generated signing placeholders cannot be merged.
 - Source and packaged Android skill guides are synchronized. Includes the 52 flattened guides from PR #85, upstream Apache 2.0 license, provenance and resource-availability notice. Nightly updates require content review instead of automatic merge.
 
+- Windows worktree handles are closed before cleanup. A locked worktree retains the merge and session branch for recovery.
+- CI covers Windows as well as Linux. Release metadata is verified before publishing.
+- All three iOS skill guides are included in installed packages, with a regression test for source parity.
+
+- Updated GitPython to 3.2.1 to address known vulnerabilities, and aligned the minimum setuptools version with the package license metadata.
+- Selected Android and detected iOS skill guides are copied into session-local reference files and tracked in session metadata.
+- Dry runs and declined plans do not write project configuration. IDE and Android CLI preferences work as documented.
+- PowerShell and POSIX command generation quote paths safely. Cache sync, pruning and terminal launch errors report failure.
+- CI builds and audits the distribution, then tests installed wheel and source packages on Linux, Windows and macOS. Publishing uses those exact tested distributions.
+
 ### Migration
 - Existing sessions without recorded base metadata cannot be auto-accepted; review and merge their branches manually.
 - Stop the agent before cleanup. Review and selectively stage intended source files; move uncommitted local-only files to a safe place before acceptance.
 - Worktrees are not a security sandbox. Review agent permissions and run your own tests and secret checks.
+
+## [1.0.0a6] - 2026-04-23
+
+### Fixed
+- README documentation and logo rendering on PyPI.
+- Added version synchronization for the security policy.
+
+[Full comparison](https://github.com/alisen/KoteGuard/compare/v1.0.0a5...v1.0.0a6).
 
 ## [1.0.0a5] – 2026-04-23
 

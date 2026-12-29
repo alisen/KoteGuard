@@ -22,10 +22,10 @@ $estimated_time
 
 - $risks
 
-## Token & Context Rules (enforced by KoteGuard)
+## Token & Context Guidance
 
 - Batch all subtasks into ONE TASK.md (do not send multiple messages)
-- Use EDIT on this PLAN.md instead of follow-up messages
-- Choose model explicitly: fast/haiku for drafts, sonnet/full for real work
-- Prefer short, focused sessions — Copilot CLI auto-compacts at ~80% context window
+- Update the plan when requirements change and get human review
+- Choose a model appropriate for the task and budget
+- Prefer short, focused sessions; check context usage in your agent
 - After session: summarize key decisions back to WORKSPACE.md via kote cleanup --compact

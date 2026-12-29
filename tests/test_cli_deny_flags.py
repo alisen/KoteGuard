@@ -39,7 +39,7 @@ class TestBuildCopilotCliCommand:
 
     def test_contains_cd_command(self, tmp_path):
         cmd = build_copilot_cli_command(tmp_path)
-        assert "cd " in cmd
+        assert "cd -- " in cmd or "Set-Location -LiteralPath " in cmd
 
     def test_contains_instructions_dir_env(self, tmp_path):
         cmd = build_copilot_cli_command(tmp_path)
@@ -219,7 +219,7 @@ class TestBuildStarterMessage:
         )
         assert "navigation3" in msg
         assert "compose-migration" in msg
-        assert "Refer to them" in msg
+        assert "Selected skill guides" in msg
 
     def test_skills_omitted_when_empty(self):
         msg = _build_starter_message(_android_info(), _plan(skills=[]))

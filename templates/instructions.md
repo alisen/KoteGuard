@@ -1,6 +1,6 @@
 # Copilot Agent Instructions (KoteGuard Session: $session_id)
 
-> **This is an isolated git worktree. You are NOT in the primary repository.**
+> This is a separate Git worktree, not a filesystem or network sandbox. Keep changes in the assigned directory.
 
 ## Project: $project_name
 
@@ -32,15 +32,14 @@ Example: find `- id: t1` and change `done: false` to `done: true`.
 
 Choose the right model for each task to minimise token usage:
 
-- **Fast/Haiku models**: exploring code, reading files, simple edits, boilerplate
-- **Sonnet/Full models**: architecture decisions, complex refactors, multi-file changes
-- **Do NOT use a full model** when a fast model will do — it wastes context window
+- Use a lower-cost model for simple tasks if it meets the quality bar.
+- Use additional reasoning or review for complex tasks.
 
 ## Token & Context Discipline
 
 - Batch all sub-tasks into a single response where possible
 - Use EDIT on existing files instead of creating new follow-up messages
-- Sessions auto-compact at ~80% context window
+- Monitor context usage in your agent; compaction behavior varies by provider and version.
 - If you hit the context limit, summarize to WORKSPACE.md before starting fresh
 
 ## Estimated Time

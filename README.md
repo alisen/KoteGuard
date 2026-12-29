@@ -46,7 +46,7 @@ To intentionally throw away an agent session, use `kote cleanup <session-id> --d
 - Creates a per-session branch and Git worktree, without modifying tracked files in your active checkout.
 - Prepares `PLAN.md`, `TASK.md` and developer guidance for the agent.
 - Detects Android and iOS projects and suggests relevant mobile development skills.
-- Supports Copilot CLI and IDE workflows, or lets you bring your own agent.
+- Supports Copilot CLI and IDE workflows, or lets you bring your own agent. Windows commands use PowerShell.
 - Checks the plan and committed file changes before acceptance and archives a local report.
 
 Peer review, a successful build and tests are still your responsibility. KoteGuard's plan checks do not prove that the implementation is correct.
@@ -71,6 +71,8 @@ kote android update
 kote ios skills
 ```
 
+Use `kote prep --android-first` to select Android guides. Detected iOS guides are included in the session. Guides are copied as local reference files; review them before use.
+
 Google also provides an [Android CLI](https://developer.android.com/tools/agents/android-cli) for current skills and Android development tools. Prefer the upstream tool for full skills, supporting resources and device operations.
 
 ## Development
@@ -84,6 +86,6 @@ python -m pip install -e ".[dev]" -c constraints.txt
 python -m pytest
 ```
 
-Run `kote --help` for the full command reference. The current release candidate has been tested on Linux with Python 3.12 and Windows with Python 3.14; live Copilot sessions and macOS end-to-end workflows still need verification. Bug reports and focused contributions are welcome. For security concerns, see the [security policy](https://github.com/alisen/KoteGuard/security/policy).
+Run `kote --help` for the full command reference. CI also installs the built wheel and source distribution in clean environments, then exercises the real Git workflow with a local test agent on Linux, Windows and macOS. This does not call a live LLM or launch a mobile IDE. The current release candidate has been tested on Linux with Python 3.12 and Windows with Python 3.14; live Copilot sessions and macOS end-to-end workflows still need verification. Bug reports and focused contributions are welcome. For security concerns, see the [security policy](https://github.com/alisen/KoteGuard/security/policy).
 
 KoteGuard is MIT-licensed. Bundled upstream Android skill content retains its Apache 2.0 license and attribution.

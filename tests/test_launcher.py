@@ -6,6 +6,8 @@ IDELauncher.launch_ide, IDELauncher.open_terminal, IDELauncher.print_cd_command.
 
 from __future__ import annotations
 
+import platform
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
@@ -216,7 +218,7 @@ class TestBuildCopilotCliCommand:
 
     def test_includes_cd_command(self, tmp_path):
         cmd = build_copilot_cli_command(tmp_path, agent_mode=AgentMode.COPILOT_CLI)
-        assert f"cd {tmp_path}" in cmd
+        assert ("Set-Location -LiteralPath" if platform.system() == "Windows" else "cd --") in cmd
 
     def test_default_mode_is_copilot_cli(self, tmp_path):
         cmd = build_copilot_cli_command(tmp_path)
@@ -288,11 +290,14 @@ class TestIDELauncher:
     def test_open_terminal_returns_true_on_windows(self, tmp_path):
         with (
             patch("koteguard.launcher.platform.system", return_value="Windows"),
-            patch("koteguard.launcher.subprocess.Popen"),
+            patch("koteguard.launcher.shutil.which", return_value="powershell.exe"),
+            patch("koteguard.launcher.subprocess.Popen") as popen,
         ):
             launcher = IDELauncher(tmp_path)
             result = launcher.open_terminal()
         assert result is True
+        assert popen.call_args.args[0] == ["powershell.exe", "-NoLogo", "-NoExit"]
+        assert popen.call_args.kwargs["cwd"] == tmp_path
 
     def test_open_terminal_returns_false_on_exception(self, tmp_path):
         with (
@@ -307,7 +312,7 @@ class TestIDELauncher:
         launcher = IDELauncher(tmp_path)
         cmd = launcher.print_cd_command()
         assert str(tmp_path) in cmd
-        assert "cd" in cmd
+        assert ("Set-Location -LiteralPath" if platform.system() == "Windows" else "cd --") in cmd
 
     def test_open_terminal_sets_env_var(self, tmp_path):
         with (
@@ -325,3 +330,65 @@ class TestIDELauncher:
     def test_deny_tools_list_non_empty(self):
         assert len(_DENY_TOOLS) > 0
         assert any("git push" in t for t in _DENY_TOOLS)
+
+
+def test_generated_command_executes_with_real_shell_and_fake_agent(tmp_path):
+    """No provider calls: a shell function records the exact cwd and CLI arguments."""
+    worktree = tmp_path / "space & apostrophe's"
+    worktree.mkdir()
+    cmd = build_copilot_cli_command(worktree)
+    assert cmd
+    if platform.system() == "Windows":
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        assert shell, "Windows CI must have PowerShell"
+        stub = (
+            "function copilot { Write-Output ((Get-Location).Path); "
+            "Write-Output $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS; "
+            "Write-Output ($args -join '|') }; "
+        )
+        args = [shell, "-NoProfile", "-NonInteractive", "-Command", stub + cmd]
+    else:
+        stub = 'copilot() { printf \'%s\\n\' "$PWD" "$COPILOT_CUSTOM_INSTRUCTIONS_DIRS" "$@"; }; '
+        args = ["sh", "-c", stub + cmd]
+    result = subprocess.run(args, capture_output=True, text=True, timeout=15, check=True)
+    assert str(worktree.resolve()) in result.stdout
+    assert ".github/instructions" in result.stdout
+    for tool in _DENY_TOOLS:
+        assert tool in result.stdout
+
+
+def test_open_terminal_without_supported_binary_reports_failure(tmp_path):
+    with (
+        patch("koteguard.launcher.platform.system", return_value="Linux"),
+        patch("koteguard.launcher.shutil.which", return_value=None),
+        patch("koteguard.launcher.subprocess.Popen") as popen,
+    ):
+        assert IDELauncher(tmp_path).open_terminal() is False
+        popen.assert_not_called()
+
+
+def test_ide_launch_error_reports_failure(tmp_path):
+    with (
+        patch("koteguard.launcher.pick_ide", return_value="/bin/studio"),
+        patch("koteguard.launcher.subprocess.Popen", side_effect=OSError("cannot launch")),
+    ):
+        assert IDELauncher(tmp_path).launch_ide() is False
+
+
+def test_generated_command_never_launches_agent_if_directory_is_missing(tmp_path):
+    cmd = build_copilot_cli_command(tmp_path / "does not exist")
+    assert cmd
+    if platform.system() == "Windows":
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        assert shell
+        args = [
+            shell,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "function copilot { Write-Output 'AGENT_STARTED' }; " + cmd,
+        ]
+    else:
+        args = ["sh", "-c", "copilot() { echo AGENT_STARTED; }; " + cmd]
+    result = subprocess.run(args, capture_output=True, text=True, timeout=15, cwd=tmp_path)
+    assert "AGENT_STARTED" not in result.stdout
