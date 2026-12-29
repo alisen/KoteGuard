@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.0.0a6 (latest) | ✅ |
-| < 1.0.0a6 | ❌ |
+| 1.0.0a7 (latest) | ✅ |
+| < 1.0.0a7 | ❌ |
 
 ## Reporting a Vulnerability
 
@@ -13,8 +13,8 @@
 
 Use one of these private channels:
 
-- **GitHub Private Vulnerability Reporting** — click "Report a vulnerability" on the [Security tab](https://github.com/alisen/KoteGuard/security/advisories/new)
-- **Email** — [hello@koteguard.com](mailto:hello@koteguard.com)
+- **GitHub Private Vulnerability Reporting** - click "Report a vulnerability" on the [Security tab](https://github.com/alisen/KoteGuard/security/advisories/new)
+- **Email** - [hello@koteguard.com](mailto:hello@koteguard.com)
 
 ### What to include
 
@@ -30,7 +30,7 @@ You will receive an acknowledgement within **48 hours** and a fix or mitigation 
 ## Scope
 
 KoteGuard handles:
-- Git worktree isolation
+- Git worktree separation (not an operating-system sandbox)
 - Sensitive file stubbing (`.jks`, `google-services.json`, `.p12`)
 - Copilot CLI command generation with `--deny-tool` flags
 
