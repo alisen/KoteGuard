@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -1510,6 +1511,11 @@ def ios_skills(
 
 def main() -> None:
     """Entry point wrapper for pip-installed console script."""
+    # Legacy Windows consoles and redirected streams can use a narrow encoding.
+    # Rich's Unicode labels must not crash the CLI when a glyph is unavailable.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     app()
 
 

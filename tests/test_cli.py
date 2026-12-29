@@ -6,6 +6,9 @@ Commands tested: version, validate, status (no sessions), android skills, ios sk
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -231,3 +234,17 @@ def test_ensure_project_gitignore_idempotent(tmp_path: Path) -> None:
     ensure_project_gitignore(tmp_path)  # second call should not duplicate
     content = (tmp_path / ".gitignore").read_text(encoding="utf-8")
     assert content.count(".kote/local.toml") == 1
+
+
+def test_cli_entry_point_handles_legacy_console_encoding() -> None:
+    env = os.environ | {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "COLUMNS": "120"}
+    result = subprocess.run(
+        [sys.executable, "-c", "from koteguard.cli import main; main()", "--help"],
+        env=env,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("cp1252", errors="replace")
+    assert b"Usage:" in result.stdout
+    assert b"KoteGuard" in result.stdout
