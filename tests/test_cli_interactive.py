@@ -795,178 +795,92 @@ class TestCleanupDiscard:
 
 
 class TestAndroidUpdate:
-    def _json_resp(self, items: list) -> MagicMock:
-        mock = MagicMock()
-        mock.__enter__ = MagicMock(return_value=mock)
-        mock.__exit__ = MagicMock(return_value=False)
-        mock.read.return_value = json.dumps(items).encode()
-        return mock
-
-    def _text_resp(self, content: str) -> MagicMock:
-        mock = MagicMock()
-        mock.__enter__ = MagicMock(return_value=mock)
-        mock.__exit__ = MagicMock(return_value=False)
-        mock.read.return_value = content.encode("utf-8")
-        return mock
-
-    def test_update_downloads_new_skill(self, tmp_path: Path):
-        cache_dir = tmp_path / "android-skills"
-        root_items = [{"name": "navigation3", "type": "dir", "path": "navigation3"}]
-        skill_items = [
-            {
-                "name": "SKILL.md",
-                "type": "file",
-                "path": "navigation3/SKILL.md",
-                "download_url": "https://raw.githubusercontent.com/android/skills/main/nav/SKILL.md",
-            }
-        ]
+    def _upstream(self, content: str, paths: list[str] | None = None):
+        commit = "b" * 40
+        api = "https://api.github.com/repos/android/skills"
+        raw = f"https://raw.githubusercontent.com/android/skills/{commit}/"
+        if paths is None:
+            paths = ["navigation3/SKILL.md"]
 
         def urlopen(req, timeout=None):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            if "navigation3" in url and "raw" not in url:
-                return self._json_resp(skill_items)
-            if "raw" in url or "download" in url:
-                return self._text_resp("# Nav3 skill\n")
-            return self._json_resp(root_items)
+            url = req.full_url
+            if url == f"{api}/commits/HEAD":
+                data = json.dumps({"sha": commit})
+            elif url == f"{api}/git/trees/{commit}?recursive=1":
+                data = json.dumps(
+                    {
+                        "truncated": False,
+                        "tree": [
+                            {"path": path, "type": "blob", "mode": "100644"} for path in paths
+                        ],
+                    }
+                )
+            elif url.startswith(raw):
+                assert not url.startswith(f"{raw}.github/")
+                data = content
+            else:
+                raise AssertionError(f"Unexpected URL: {url}")
+            mock = MagicMock()
+            mock.__enter__.return_value = mock
+            mock.__exit__.return_value = False
+            mock.read.return_value = data.encode("utf-8")
+            return mock
 
+        return urlopen
+
+    def _update(self, cache_dir, urlopen, *extra):
         with (
             patch("koteguard.config.ANDROID_SKILLS_CACHE_DIR", cache_dir),
             patch("urllib.request.urlopen", side_effect=urlopen),
         ):
-            result = runner.invoke(app, ["android", "update"])
+            return runner.invoke(app, ["android", "update", *extra])
 
-        assert result.exit_code == 0
-        assert "new" in result.output.lower() or "Done" in result.output
+    def test_update_downloads_new_skill(self, tmp_path: Path):
+        cache_dir = tmp_path / "android-skills"
+        result = self._update(cache_dir, self._upstream("# Nav3 skill\n"))
+        assert result.exit_code == 0, result.output
+        assert (cache_dir / "navigation3.skill.md").is_file()
 
     def test_update_unchanged_when_content_matches(self, tmp_path: Path):
         cache_dir = tmp_path / "android-skills"
         cache_dir.mkdir()
         content = "# Nav3 skill\n"
         (cache_dir / "navigation3.skill.md").write_text(content, encoding="utf-8")
-
-        root_items = [{"name": "navigation3", "type": "dir", "path": "navigation3"}]
-        skill_items = [
-            {
-                "name": "SKILL.md",
-                "type": "file",
-                "path": "navigation3/SKILL.md",
-                "download_url": "https://raw.github.com/nav/SKILL.md",
-            }
-        ]
-
-        def urlopen(req, timeout=None):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            if "navigation3" in url and "raw" not in url:
-                return self._json_resp(skill_items)
-            return (
-                self._text_resp(content)
-                if "raw" in url or "SKILL" in url
-                else self._json_resp(root_items)
-            )
-
-        with (
-            patch("koteguard.config.ANDROID_SKILLS_CACHE_DIR", cache_dir),
-            patch("urllib.request.urlopen", side_effect=urlopen),
-        ):
-            result = runner.invoke(app, ["android", "update"])
-
-        assert result.exit_code == 0
-        assert "unchanged" in result.output.lower()
+        result = self._update(cache_dir, self._upstream(content))
+        assert result.exit_code == 0, result.output
+        assert "1 unchanged" in result.output.lower()
 
     def test_update_exits_1_on_network_error(self, tmp_path: Path):
         cache_dir = tmp_path / "android-skills"
-
-        with (
-            patch("koteguard.config.ANDROID_SKILLS_CACHE_DIR", cache_dir),
-            patch("urllib.request.urlopen", side_effect=OSError("network down")),
-        ):
-            result = runner.invoke(app, ["android", "update"])
-
+        result = self._update(cache_dir, OSError("network down"))
         assert result.exit_code == 1
         assert "Failed" in result.output or "error" in result.output.lower()
+        assert not cache_dir.exists()
 
     def test_update_exits_1_when_no_skills_found(self, tmp_path: Path):
         cache_dir = tmp_path / "android-skills"
-
-        def urlopen(req, timeout=None):
-            return self._json_resp([])  # empty repo listing
-
-        with (
-            patch("koteguard.config.ANDROID_SKILLS_CACHE_DIR", cache_dir),
-            patch("urllib.request.urlopen", side_effect=urlopen),
-        ):
-            result = runner.invoke(app, ["android", "update"])
-
+        result = self._update(cache_dir, self._upstream("", []))
         assert result.exit_code == 1
         assert "No skills" in result.output or "Check your connection" in result.output
+        assert not cache_dir.exists()
 
     def test_update_skips_hidden_directories(self, tmp_path: Path):
         cache_dir = tmp_path / "android-skills"
-        root_items = [
-            {"name": ".github", "type": "dir", "path": ".github"},
-            {"name": "navigation3", "type": "dir", "path": "navigation3"},
-        ]
-        skill_items = [
-            {
-                "name": "SKILL.md",
-                "type": "file",
-                "path": "navigation3/SKILL.md",
-                "download_url": "https://raw.github.com/nav/SKILL.md",
-            }
-        ]
-
-        def urlopen(req, timeout=None):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            if "navigation3" in url and "raw" not in url:
-                return self._json_resp(skill_items)
-            if "raw" in url:
-                return self._text_resp("# Nav3\n")
-            return self._json_resp(root_items)
-
-        with (
-            patch("koteguard.config.ANDROID_SKILLS_CACHE_DIR", cache_dir),
-            patch("urllib.request.urlopen", side_effect=urlopen),
-        ):
-            result = runner.invoke(app, ["android", "update"])
-
-        assert result.exit_code == 0
-        assert not (cache_dir / ".github.skill.md").exists()
+        result = self._update(
+            cache_dir,
+            self._upstream("# Nav3\n", [".github/hidden/SKILL.md", "navigation3/SKILL.md"]),
+        )
+        assert result.exit_code == 0, result.output
+        assert {file.name for file in cache_dir.iterdir()} == {"navigation3.skill.md"}
 
     def test_update_force_redownloads_existing(self, tmp_path: Path):
         cache_dir = tmp_path / "android-skills"
         cache_dir.mkdir()
-        (cache_dir / "navigation3.skill.md").write_text("# Old\n", encoding="utf-8")
-
-        root_items = [{"name": "navigation3", "type": "dir", "path": "navigation3"}]
-        skill_items = [
-            {
-                "name": "SKILL.md",
-                "type": "file",
-                "path": "navigation3/SKILL.md",
-                "download_url": "https://raw.github.com/nav/SKILL.md",
-            }
-        ]
-
-        def urlopen(req, timeout=None):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            if "navigation3" in url and "raw" not in url:
-                return self._json_resp(skill_items)
-            if "raw" in url:
-                return self._text_resp("# New content\n")
-            return self._json_resp(root_items)
-
-        with (
-            patch("koteguard.config.ANDROID_SKILLS_CACHE_DIR", cache_dir),
-            patch("urllib.request.urlopen", side_effect=urlopen),
-        ):
-            result = runner.invoke(app, ["android", "update", "--force"])
-
-        assert result.exit_code == 0
-        assert (
-            "re-downloaded" in result.output
-            or "updated" in result.output
-            or "Done" in result.output
-        )
+        file = cache_dir / "navigation3.skill.md"
+        file.write_text("# Old\n", encoding="utf-8")
+        result = self._update(cache_dir, self._upstream("# New content\n"), "--force")
+        assert result.exit_code == 0, result.output
+        assert file.read_text(encoding="utf-8") == "# New content\n"
 
 
 # ---------------------------------------------------------------------------

@@ -19,8 +19,10 @@ from koteguard.cli import app
 from koteguard.models import SessionMeta
 
 runner = CliRunner()
-API = "https://api.github.com/repos/android/skills/contents"
-RAW = "https://raw.githubusercontent.com/android/skills/main/"
+API = "https://api.github.com/repos/android/skills"
+COMMIT = "a" * 40
+TREE = f"{API}/git/trees/{COMMIT}?recursive=1"
+RAW = f"https://raw.githubusercontent.com/android/skills/{COMMIT}/"
 
 
 def _response(content: object) -> BytesIO:
@@ -30,27 +32,26 @@ def _response(content: object) -> BytesIO:
 
 
 def _upstream(*leaves: str, fail_path: str | None = None):
-    """Simulate a skill repo with each requested leaf directly under root."""
+    """Simulate a commit-pinned skill repo."""
 
     def urlopen(req, timeout=None):
         url = req.full_url
         if fail_path is not None and url.endswith(fail_path):
             raise OSError("simulated fetch failure")
-        if url == API:
-            return _response([{"name": name, "type": "dir", "path": name} for name in leaves])
-        if url.startswith(f"{API}/"):
-            leaf = url.removeprefix(f"{API}/")
+        if url == f"{API}/commits/HEAD":
+            return _response({"sha": COMMIT})
+        if url == TREE:
             return _response(
-                [
-                    {
-                        "name": "SKILL.md",
-                        "type": "file",
-                        "download_url": f"{RAW}{leaf}/SKILL.md",
-                    }
-                ]
+                {
+                    "truncated": False,
+                    "tree": [
+                        {"path": f"{name}/SKILL.md", "type": "blob", "mode": "100644"}
+                        for name in leaves
+                    ],
+                }
             )
         if url.startswith(RAW):
-            return _response(f"# Downloaded {url.removeprefix(RAW)}\\n")
+            return _response(f"# Downloaded {url.removeprefix(RAW)}\n")
         raise AssertionError(f"Unexpected URL: {url}")
 
     return urlopen
@@ -79,7 +80,7 @@ def test_update_uses_bundled_names(tmp_path):
     }
 
 
-@pytest.mark.parametrize("fail_path", ["/z-last", "/z-last/SKILL.md"])
+@pytest.mark.parametrize("fail_path", ["?recursive=1", "/z-last/SKILL.md"])
 def test_failed_update_does_not_change_cache(tmp_path, fail_path):
     cache = tmp_path / "cache"
     cache.mkdir()
