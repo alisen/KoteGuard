@@ -44,7 +44,7 @@ jobs:
         run: ruff format --check src/ tests/
 
   test:
-    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    name: ${{ matrix.os == 'ubuntu-latest' && format('Tests (Python {0})', matrix.python-version) || format('Tests (Windows, Python {0})', matrix.python-version) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     needs: lint

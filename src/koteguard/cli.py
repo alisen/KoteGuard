@@ -16,7 +16,7 @@ from koteguard import __version__
 
 app = typer.Typer(
     name="kote",
-    help="[bold green]KoteGuard[/] – safe Copilot agent sandboxing for mobile developers",
+    help="[bold green]KoteGuard[/]: plan and review AI-assisted mobile development",
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
@@ -110,8 +110,8 @@ def _require_git_repo(path: Path = Path.cwd()) -> Path:
 def _print_banner() -> None:
     rprint(
         Panel(
-            f"[bold green]KoteGuard[/] v{__version__}  –  "
-            "[dim]Safe Copilot agent sandboxing for mobile developers[/]",
+            f"[bold green]KoteGuard[/] v{__version__} | "
+            "[dim]Plan and review AI-assisted mobile development[/]",
             style="green",
         )
     )
