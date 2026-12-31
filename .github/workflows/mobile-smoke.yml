@@ -28,27 +28,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -d "$JAVA_HOME_17_X64"
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          source "$GITHUB_WORKSPACE/.github/scripts/setup_android_sdk_env.sh"
+          "$android_tools_bin/sdkmanager" --version
           # Official release checksum: https://gradle.org/release-checksums/#8.9
           curl --fail --location --silent --show-error --max-time 180 https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$RUNNER_TEMP/gradle-8.9-bin.zip"
           printf '%s  %s\n' d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab "$RUNNER_TEMP/gradle-8.9-bin.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/gradle-8.9-bin.zip" -d "$RUNNER_TEMP"
           echo "KOTE_TEST_GRADLE=$RUNNER_TEMP/gradle-8.9/bin/gradle" >> "$GITHUB_ENV"
           echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64'
+          "$android_tools_bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64'
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/emulator/emulator"
           # Standard GitHub Linux runners support /dev/kvm acceleration.
           test -e /dev/kvm
           sudo chown "$USER" /dev/kvm
-          echo no | avdmanager create avd --force --name kote-ci --package 'system-images;android-35;google_apis;x86_64'
+          test -r /dev/kvm
+          test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          echo no | "$android_tools_bin/avdmanager" create avd --force --name kote-ci --package 'system-images;android-35;google_apis;x86_64'
       - name: Boot emulator and run installed KoteGuard against actual app
         shell: bash
         run: |
           set -euo pipefail
           emulator -avd kote-ci -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
-          trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          cleanup() {
+            status=$?
+            if [[ "$status" != 0 ]]; then
+              echo "::group::Emulator diagnostics"
+              tail -n 100 "$RUNNER_TEMP/emulator.log" || true
+              echo "::endgroup::"
+            fi
+            adb emu kill >/dev/null 2>&1 || true
+            kill "$emulator_pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap cleanup EXIT
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           cd "$RUNNER_TEMP"

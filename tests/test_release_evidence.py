@@ -133,3 +133,30 @@ def test_public_runner_cost_guards():
             == "toJSON(github.event.repository.private) == 'false'"
         )
     assert workflow("release.yml")["jobs"]["full-ci"]["needs"] == "verify-tag"
+
+
+def test_mobile_smoke_pr_scope_and_public_runner_guard():
+    ci = workflow("ci.yml")["jobs"]["mobile-smoke"]
+    condition = " ".join(ci["if"].split())
+    assert condition == (
+        "toJSON(github.event.repository.private) == 'false' && "
+        "((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || "
+        "(github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository))"
+    )
+    assert ci["needs"] == "installed-smoke"
+    assert ci["uses"] == "./.github/workflows/mobile-smoke.yml"
+
+
+def test_android_smoke_uses_resolved_tools_and_runtime_gate():
+    job = workflow("mobile-smoke.yml")["jobs"]["android"]
+    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["timeout-minutes"] == "30"
+    setup, runtime = [step["run"] for step in job["steps"] if step.get("shell") == "bash"]
+    assert 'source "$GITHUB_WORKSPACE/.github/scripts/setup_android_sdk_env.sh"' in setup
+    assert '"$android_tools_bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install' in setup
+    assert "'platform-tools' 'emulator'" in setup
+    assert '"$android_tools_bin/avdmanager" create avd' in setup
+    assert '"$ANDROID_HOME/emulator/emulator" -accel-check' in setup
+    assert 'python "$GITHUB_WORKSPACE/tests/e2e_mobile.py" android' in runtime
+    assert "trap cleanup EXIT" in runtime

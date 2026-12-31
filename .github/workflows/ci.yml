@@ -84,7 +84,12 @@ jobs:
     uses: ./.github/workflows/installed-smoke.yml
 
   mobile-smoke:
-    # Main push/weekly candidate check; the tag release has its own mandatory job.
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Test same-repository PR candidates before merging; forks skip the costly
+    # device job. Main push/weekly checks and the mandatory tag job remain.
+    if: >-
+      toJSON(github.event.repository.private) == 'false' &&
+      ((github.ref == 'refs/heads/main' && github.event_name != 'pull_request') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
     needs: installed-smoke
     uses: ./.github/workflows/mobile-smoke.yml
