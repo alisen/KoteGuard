@@ -449,3 +449,31 @@ class TestProjectKoteDir:
 
         result = project_kote_dir(tmp_path)
         assert result == tmp_path / ".kote"
+
+
+@pytest.mark.parametrize("session_id", ["../outside", "..", "foo/bar"])
+def test_audit_paths_reject_invalid_session_id(tmp_path, session_id):
+    from koteguard.config import append_session_audit, read_session_audit
+
+    with _patch_kote_home(tmp_path):
+        with pytest.raises(ValueError):
+            append_session_audit(session_id, {"event": "synthetic"})
+        with pytest.raises(ValueError):
+            read_session_audit(session_id)
+    assert not (tmp_path / ".kote" / "sessions").exists()
+
+
+def test_atomic_write_preserves_previous_content_on_failed_replace(tmp_path, monkeypatch):
+    from koteguard.config import atomic_write_text
+
+    path = tmp_path / "cfg.toml"
+    path.write_text("original", encoding="utf-8")
+
+    def fail_replace(self, target):
+        raise OSError("synthetic filesystem failure")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError):
+        atomic_write_text(path, "new")
+    assert path.read_text(encoding="utf-8") == "original"
+    assert list(tmp_path.iterdir()) == [path]

@@ -360,3 +360,34 @@ class TestIsStub:
         handler = SensitiveFileHandler(tmp_path)
         stub_path = handler.create_stub(".env", "ENV_FILE_STUB")
         assert handler.is_stub(stub_path) is True
+
+
+def test_manual_stub_does_not_replace_existing_file(tmp_path):
+    handler = SensitiveFileHandler(tmp_path)
+    existing = tmp_path / "secret.jks"
+    existing.write_text("synthetic original", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        handler.create_stub("secret.jks", "ANDROID_KEYSTORE_STUB")
+    assert existing.read_text(encoding="utf-8") == "synthetic original"
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+def test_manual_stub_rejects_outside_path(tmp_path, absolute):
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    outside = tmp_path / "outside.env"
+    outside.write_text("synthetic original", encoding="utf-8")
+    rel = str(outside) if absolute else "../outside.env"
+    with pytest.raises(ValueError):
+        SensitiveFileHandler(worktree).create_stub(rel)
+    assert outside.read_text(encoding="utf-8") == "synthetic original"
+
+
+def test_inject_stubs_skips_directory_named_env(tmp_path):
+    source = tmp_path / "project"
+    worktree = tmp_path / "worktree"
+    source.mkdir()
+    worktree.mkdir()
+    (source / ".env").mkdir()
+    assert SensitiveFileHandler(worktree).inject_stubs("android", source_root=source) == []
+    assert not (worktree / ".env").exists()

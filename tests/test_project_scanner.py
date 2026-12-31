@@ -748,3 +748,39 @@ class TestFullScanIntegration:
         scanner = ProjectScanner(tmp_path)
         info = scanner.scan()
         assert isinstance(info, ProjectInfo)
+
+
+def test_kotlin_gradle_dsl_parses_sdk_settings(tmp_path):
+    gradle = tmp_path / "build.gradle.kts"
+    gradle.write_text(
+        'android { compileSdk = 35; defaultConfig { applicationId = "dev.fixture"; minSdk = 23; targetSdk = 35 } }',
+        encoding="utf-8",
+    )
+    info = _parse_build_gradle(gradle)
+    assert info == {
+        "android_package": "dev.fixture",
+        "android_min_sdk": 23,
+        "android_target_sdk": 35,
+        "android_compile_sdk": 35,
+    }
+
+
+def test_plain_jvm_gradle_not_android(tmp_path):
+    (tmp_path / "build.gradle.kts").write_text("plugins { java }", encoding="utf-8")
+    (tmp_path / "gradlew").touch()
+    assert ProjectScanner(tmp_path).scan().project_type == ProjectType.UNKNOWN
+
+
+def test_monorepo_detects_both_platforms(tmp_path):
+    _make_android_project(tmp_path)
+    _make_ios_project(tmp_path)
+    info = ProjectScanner(tmp_path).scan()
+    assert "Android SDK" in info.frameworks
+    assert "UIKit/SwiftUI" in info.frameworks
+
+
+def test_generic_8_0_version_not_agp9_suggestion(tmp_path):
+    (tmp_path / "build.gradle").write_text(
+        'plugins { id "com.android.application" version "8.0.1" }', encoding="utf-8"
+    )
+    assert "agp9" not in ProjectScanner(tmp_path)._scan_for_skills()

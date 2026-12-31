@@ -1,0 +1,78 @@
+name: Protected live Copilot smoke
+
+# A paid/model-consuming test must NEVER run on PR, push, tag or schedule.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-agent-test
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    if: toJSON(github.event.repository.private) == 'false'
+    name: Verify trusted dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Reject forks, non-main, reruns and non-owner dispatches
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = alisen/KoteGuard
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$OWNER" = "$ACTOR" && test "$OWNER" = "$TRIGGERING_ACTOR"
+          test "$RUN_ATTEMPT" = 1
+          test "$PRIVATE" = false
+
+  live:
+    name: Live Copilot fixture (30-credit soft cap)
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Configure externally: only main; owner review required; no admin bypass.
+    # The environment is kept disabled until billing protection is verified.
+    environment: live-agent-test
+    steps:
+      - name: Fail closed unless explicitly enabled
+        env:
+          ENABLED: ${{ vars.LIVE_AGENT_ENABLED }}
+        run: test "$ENABLED" = true
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Build and install candidate wheel (without access to agent token)
+        run: |
+          python -m pip install --no-cache-dir build==1.5.0 setuptools==84.2.1 wheel==0.48.0
+          python -m build --wheel --no-isolation
+          python -m pip install --no-cache-dir -c constraints.txt dist/koteguard-*.whl
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tests/e2e_live_copilot.py" --fixture-only
+      - name: Install exact CLI and locked dependencies before supplying a token
+        run: |
+          mkdir -p "$RUNNER_TEMP/copilot-cli"
+          cp .github/ci/copilot/package*.json "$RUNNER_TEMP/copilot-cli/"
+          npm ci --prefix "$RUNNER_TEMP/copilot-cli" --no-audit --no-fund
+          echo "$RUNNER_TEMP/copilot-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: One live synthetic agent run
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          KOTE_LIVE_AGENT_APPROVED: ${{ vars.LIVE_AGENT_ENABLED }}
+        run: |
+          set -euo pipefail
+          test -n "$COPILOT_GITHUB_TOKEN"
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tests/e2e_live_copilot.py"
+          echo "Verified live Copilot CLI fixture at exact commit $GITHUB_SHA (30-credit soft cap, single invocation)." >> "$GITHUB_STEP_SUMMARY"

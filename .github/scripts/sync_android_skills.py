@@ -31,7 +31,7 @@ PACKAGE_DIR = REPO_ROOT / "src" / "koteguard" / "templates" / "android-skills"
 # The scheduled job does not install KoteGuard. Reuse its stdlib-only helper
 # from the checked-out source so CI and the CLI cannot diverge.
 sys.path.insert(0, str(REPO_ROOT / "src"))
-from koteguard.android_skills import NAME_MAP, discover_skill_files
+from koteguard.android_skills import NAME_MAP, discover_skill_files  # noqa: E402
 
 
 def _find_skill_files() -> list[tuple[str, str]]:
@@ -70,7 +70,7 @@ def main() -> None:
     try:
         for leaf_name, download_url in sorted(skill_refs):
             friendly_name = NAME_MAP.get(leaf_name, leaf_name)
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", friendly_name):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", friendly_name):
                 raise ValueError(f"Unexpected skill name: {friendly_name!r}")
             if friendly_name.casefold() in {key.casefold() for key in downloads}:
                 raise ValueError(f"Duplicate skill name: {friendly_name!r}")

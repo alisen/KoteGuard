@@ -1,6 +1,6 @@
 # AGENTS.md – KoteGuard Agent Guidance
 
-> This file is automatically injected into every KoteGuard worktree.
+> KoteGuard adds this file when no existing agent guidance is present.
 > It provides guidance for AI coding agents operating in this worktree.
 
 ## Worktree isolation is not a security sandbox

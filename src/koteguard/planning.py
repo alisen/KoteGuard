@@ -78,26 +78,35 @@ def render_plan(plan: PlanModel) -> str:
     return f"---\n{front_matter}---\n\n{body}"
 
 
-def parse_plan(markdown: str) -> PlanModel:
-    """Parse a PLAN.md string back into a PlanModel.
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Reject ambiguous YAML mappings in the strict validator."""
 
-    Strategy:
-    1. If YAML front-matter present → yaml.safe_load → PlanModel.model_validate
-    2. yaml.YAMLError or no front-matter → legacy regex fallback
-    """
-    # --- Layer 1: YAML front-matter ---
-    if markdown.startswith("---"):
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise ValueError(f"Duplicate YAML key: {key}")
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def parse_plan(markdown: str, *, strict: bool = False) -> PlanModel:
+    """Parse PLAN.md; only recovery callers may fall back on broken front matter."""
+    lines = markdown.removeprefix("\ufeff").splitlines()
+    if lines and lines[0].strip() == "---":
         try:
-            parts = markdown.split("---", 2)
-            if len(parts) >= 3:
-                fm_str = parts[1]
-                data = yaml.safe_load(fm_str)
-                if isinstance(data, dict) and "title" in data:
-                    return PlanModel.model_validate(data)
-        except (yaml.YAMLError, Exception):
-            pass  # fall through to regex
-
-    # --- Layer 2: Legacy regex fallback ---
+            end = next(i for i, line in enumerate(lines[1:], 1) if line == "---")
+            data = yaml.load(
+                "\n".join(lines[1:end]), Loader=_UniqueKeyLoader if strict else yaml.SafeLoader
+            )
+            if not isinstance(data, dict):
+                raise ValueError("PLAN.md front matter must be a YAML mapping")
+            return PlanModel.model_validate(data)
+        except (ValueError, TypeError, StopIteration, yaml.YAMLError) as exc:
+            if strict:
+                raise ValueError("Invalid or incomplete PLAN.md YAML front matter") from exc
     return _parse_plan_regex(markdown)
 
 
@@ -370,8 +379,8 @@ def render_copilot_instructions(
     return f"""\
 # Copilot Agent Instructions (KoteGuard Session: {session_id})
 
-> **This is an isolated git worktree. You are NOT in the primary repository.**
-> This separate worktree is not a security sandbox. Review tool permissions.
+> **This is a separate Git working directory.** It shares Git metadata with the original checkout.
+> Worktree separation is not a security sandbox. Review tool permissions.
 
 ## Project: {workspace.project_name}
 
@@ -432,8 +441,7 @@ def render_security_instructions(
         android_cli_block = """
 ### Android CLI Commands
 
-**Allowed:** `android list avd`, `android list targets`, `android list sdk`
-**Forbidden (outside worktree):** `android run`, `android emulator` – only valid inside a kote worktree
+Check the installed Android CLI help. Ask for explicit approval before running emulators or interacting with connected devices; a Git worktree does not isolate a device.
 """
         android_section = android_base + (android_cli_block if android_cli_enabled else "")
 
@@ -452,9 +460,9 @@ applyTo: "**/*"
 
 # Security Instructions (KoteGuard)
 
-> These instructions apply to ALL files in this worktree.
+> These are requested agent rules, not enforced filesystem, process or network restrictions.
 
-## Deny-by-Default Rules
+## Agent guidance
 
 1. **No secrets in source code** – never hardcode API keys, tokens, passwords.
 2. **No git push** – humans review all changes before they leave this worktree.
@@ -465,7 +473,7 @@ applyTo: "**/*"
 
 - `git status`, `git diff`, `git log` – read-only inspection
 - `git add`, `git commit` – staging and committing changes
-- `git stash` – temporary stash
+- Do not use shared Git stash without approval
 
 ## Forbidden Git Commands
 

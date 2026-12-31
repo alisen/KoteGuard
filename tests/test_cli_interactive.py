@@ -625,7 +625,8 @@ class TestIdeCommand:
         assert result.exit_code == 1
         assert "No IDE" in result.output or "manually" in result.output.lower()
 
-    def test_ide_uses_most_recent_active_when_no_session_given(self, tmp_path: Path):
+    def test_ide_uses_most_recent_active_when_no_session_given(self, tmp_path: Path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         sessions_dir = tmp_path / "sessions"
         worktree = tmp_path / "wt"
         worktree.mkdir()
@@ -732,7 +733,8 @@ class TestCliCommand:
         assert result.exit_code == 0
         assert "cd" in result.output
 
-    def test_cli_uses_most_recent_when_no_arg(self, tmp_path: Path):
+    def test_cli_uses_most_recent_when_no_arg(self, tmp_path: Path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         sessions_dir = tmp_path / "sessions"
         worktree = tmp_path / "wt"
         worktree.mkdir()
@@ -998,3 +1000,23 @@ class TestMainEntryPoint:
         result = runner.invoke(app, ["--help"])
         assert result.exit_code == 0
         assert "kote" in result.output.lower()
+
+
+def test_implicit_session_does_not_open_other_project(tmp_path, monkeypatch):
+    import typer
+
+    from koteguard.cli import _active_session
+
+    sessions_dir = tmp_path / "sessions"
+    other = tmp_path / "other-project"
+    other.mkdir()
+    wt = tmp_path / "other-worktree"
+    wt.mkdir()
+    current = tmp_path / "current"
+    current.mkdir()
+    _write_session(sessions_dir, "other-sess", wt, other)
+    monkeypatch.chdir(current)
+    with patch("koteguard.worktree.SESSIONS_DIR", sessions_dir):
+        with pytest.raises(typer.Exit):
+            _active_session(None)
+        assert _active_session("other-sess").session_id == "other-sess"

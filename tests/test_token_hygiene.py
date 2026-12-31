@@ -26,46 +26,23 @@ def _write(path: Path, content: str = "") -> Path:
 
 class TestWorkspaceSummaryAppend:
     def test_append_to_existing_workspace(self, tmp_path):
-        ws_path = tmp_path / "WORKSPACE.md"
-        ws_path.write_text("# KoteGuard KB\n\n## Existing Section\n\nContent.\n", encoding="utf-8")
-
         from koteguard.cli import _append_workspace_summary
 
-        with patch("koteguard.cli.Path.home", return_value=tmp_path):
-            # Directly call with the tmp_path workspace
-            workspace_path = tmp_path / ".kote" / "WORKSPACE.md"
-            workspace_path.parent.mkdir(parents=True, exist_ok=True)
-            workspace_path.write_text("# KoteGuard KB\n", encoding="utf-8")
-            # Monkeypatch the home path
-            import koteguard.cli as cli_module
-
-            with patch.object(cli_module, "console"):
-                with patch("pathlib.Path.home", return_value=tmp_path):
-                    # Simulate what _append_workspace_summary does
-                    summary = "Implemented login screen. Key decision: use JWT tokens."
-                    date_str = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
-                    section = f"\n## Session Summary ({date_str})\n\n{summary}\n"
-                    workspace_path.write_text(
-                        workspace_path.read_text() + section, encoding="utf-8"
-                    )
-
-        content = workspace_path.read_text()
+        workspace = _write(tmp_path / ".kote/WORKSPACE.md", "# Existing\n")
+        _append_workspace_summary("Implemented login screen", project_root=tmp_path)
+        content = workspace.read_text(encoding="utf-8")
+        assert content.startswith("# Existing")
         assert "Session Summary" in content
-        assert "login screen" in content
+        assert "Implemented login screen" in content
 
     def test_append_creates_new_workspace(self, tmp_path):
-        ws_path = tmp_path / ".kote" / "WORKSPACE.md"
-        ws_path.parent.mkdir(parents=True, exist_ok=True)
+        from koteguard.cli import _append_workspace_summary
 
-        summary = "First session. Key decisions: MVVM pattern."
-        date_str = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
-        section = f"\n## Session Summary ({date_str})\n\n{summary}\n"
-
-        ws_path.write_text(f"# KoteGuard Knowledge Base\n{section}", encoding="utf-8")
-
-        assert ws_path.exists()
-        content = ws_path.read_text()
+        _append_workspace_summary("First decision: MVVM", project_root=tmp_path)
+        content = (tmp_path / ".kote/WORKSPACE.md").read_text(encoding="utf-8")
+        assert content.startswith("# KoteGuard Knowledge Base")
         assert "Session Summary" in content
+        assert "First decision: MVVM" in content
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +69,7 @@ class TestTokenHygieneScore:
                 created_at=created_at,
             )
 
-        assert "Token Hygiene Score" in report
+        assert "Session Age Guidance" in report
         assert "Low" in report
         assert "m" in report  # age in minutes
 
@@ -143,46 +120,37 @@ class TestTokenHygieneScore:
 # ---------------------------------------------------------------------------
 
 
-class TestStatusTableColumns:
-    def test_session_age_formatting(self):
-        """Test that session age is formatted correctly."""
-        from datetime import datetime, timedelta
+class TestActualAgeReport:
+    @pytest.mark.parametrize("plan_size", [30, 12000])
+    def test_size_not_misrepresented_as_token_pressure(self, tmp_path, plan_size):
+        from koteguard.validation import ValidationResult, render_validation_report
 
-        now = datetime.now(tz=UTC)
+        plan = _write(tmp_path / "PLAN.md", "x" * plan_size)
+        with patch("koteguard.validation.read_session_audit", return_value=[]):
+            report = render_validation_report(
+                session_id="tok-size",
+                plan_result=ValidationResult(),
+                changes_result=ValidationResult(),
+                skills_result=None,
+                worktree_path=tmp_path,
+                plan_path=plan,
+            )
+        assert "Age-based Reminder:** Unknown" in report
+        assert "not a token measurement" in report
 
-        # 30 minutes old
-        age_30m = (now - (now - timedelta(minutes=30))).total_seconds()
-        assert age_30m == pytest.approx(1800, abs=60)
+    def test_warnings_do_not_look_like_test_pass(self, tmp_path):
+        from koteguard.validation import ValidationResult, render_validation_report
 
-        # 2 hours old
-        age_2h = (now - (now - timedelta(hours=2))).total_seconds()
-        assert age_2h == pytest.approx(7200, abs=60)
-
-    def test_context_pressure_low_for_small_plan(self, tmp_path):
-        """A small PLAN.md should result in Low context pressure."""
-        plan_file = tmp_path / "PLAN.md"
-        plan_file.write_text("# Small Plan\n\nMinimal content.\n", encoding="utf-8")
-
-        plan_size = plan_file.stat().st_size
-        assert plan_size < 3000
-        # Low pressure expected
-        context_pressure = "Low"
-        if plan_size > 10000:
-            context_pressure = "High"
-        elif plan_size > 3000:
-            context_pressure = "Medium"
-        assert context_pressure == "Low"
-
-    def test_context_pressure_high_for_large_plan(self, tmp_path):
-        """A large PLAN.md (>10KB) should result in High context pressure."""
-        plan_file = tmp_path / "PLAN.md"
-        # Write > 10KB
-        plan_file.write_text("# Large Plan\n\n" + "x" * 12000, encoding="utf-8")
-
-        plan_size = plan_file.stat().st_size
-        context_pressure = "Low"
-        if plan_size > 10000:
-            context_pressure = "High"
-        elif plan_size > 3000:
-            context_pressure = "Medium"
-        assert context_pressure == "High"
+        changes = ValidationResult()
+        changes.add_warning("Task completion is not verified")
+        with patch("koteguard.validation.read_session_audit", return_value=[]):
+            report = render_validation_report(
+                session_id="tok-warn",
+                plan_result=ValidationResult(),
+                changes_result=changes,
+                skills_result=None,
+                worktree_path=tmp_path,
+                plan_path=tmp_path / "PLAN.md",
+            )
+        assert "Change Analysis (heuristic): WARNINGS" in report
+        assert "no acceptance tests are executed" in report

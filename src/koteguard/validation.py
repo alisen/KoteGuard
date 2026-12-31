@@ -10,7 +10,13 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from koteguard.config import SESSIONS_DIR, read_audit_log, read_session_audit
+from koteguard.config import (
+    SESSIONS_DIR,
+    atomic_write_text,
+    checked_session_path,
+    read_audit_log,
+    read_session_audit,
+)
 from koteguard.models import (
     PlanModel,
     ProjectInfo,
@@ -51,13 +57,17 @@ def validate_plan_file(plan_path: Path) -> ValidationResult:
         result.add_error(f"PLAN.md not found at {plan_path}")
         return result
 
-    markdown = plan_path.read_text(encoding="utf-8")
+    try:
+        markdown = plan_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        result.add_error(f"Cannot read PLAN.md: {exc}")
+        return result
     if not markdown.strip():
         result.add_error("PLAN.md is empty")
         return result
 
     try:
-        plan = parse_plan(markdown)
+        plan = parse_plan(markdown, strict=True)
     except Exception as exc:
         result.add_error(f"Failed to parse PLAN.md: {exc}")
         return result
@@ -68,12 +78,23 @@ def validate_plan_file(plan_path: Path) -> ValidationResult:
         for err in exc.errors():
             result.add_error(f"Schema error: {err['loc']} – {err['msg']}")
 
-    if plan.title in ("Untitled Plan", ""):
-        result.add_warning("Plan has no meaningful title")
+    if plan.title.strip() in ("Untitled Plan", "", "(none)"):
+        result.add_error("Plan has no meaningful title")
 
     placeholder_tasks = [t for t in plan.tasks if t.description.strip() in ("(none)", "")]
     if placeholder_tasks:
-        result.add_warning("Plan contains placeholder tasks – fill them in")
+        result.add_error("Plan contains placeholder tasks")
+
+    ids = [task.id.strip() for task in plan.tasks]
+    if any(not task_id for task_id in ids) or len(set(ids)) != len(ids):
+        result.add_error("Plan task IDs must be nonempty and unique")
+
+    for label, entries in (
+        ("objectives", plan.objectives),
+        ("definition of done", plan.definition_of_done),
+    ):
+        if any(entry.strip() in ("", "(none)") for entry in entries):
+            result.add_error(f"Plan contains placeholder {label}")
 
     if plan.estimated_time in ("unknown", ""):
         result.add_warning("No estimated time provided")
@@ -166,19 +187,31 @@ def validate_changes_against_plan(
         result.add_error("PLAN.md is invalid – fix it first")
         return result
 
-    plan = parse_plan(plan_path.read_text(encoding="utf-8"))
+    try:
+        plan = parse_plan(plan_path.read_text(encoding="utf-8-sig"), strict=True)
+    except (OSError, UnicodeError, ValueError) as exc:
+        result.add_error(f"Cannot parse PLAN.md during change analysis: {exc}")
+        return result
 
     if not changed_files:
         result.add_warning("No changed files detected in worktree")
         return result
 
-    # Semantic matching: check each task against changed file paths
+    # Heuristic keyword matching: warnings, not semantic validation.
     for task in plan.tasks:
         keywords = _task_keywords(task.description)
         if keywords and not any(_file_matches_task(f, keywords) for f in changed_files):
             result.add_warning(
                 f'Task `{task.id}` "{task.description}" has no matching changed files – '
                 "verify work is complete"
+            )
+
+    task_keywords = set().union(*(_task_keywords(task.description) for task in plan.tasks))
+    if task_keywords:
+        unmatched = [path for path in changed_files if not _file_matches_task(path, task_keywords)]
+        if unmatched:
+            result.add_warning(
+                f"Changed paths without task keyword matches (heuristic): {unmatched!r}"
             )
 
     # Check if agent updated any task as done
@@ -188,6 +221,9 @@ def validate_changes_against_plan(
             "All tasks still marked `done: false` in PLAN.md spec – "
             "the agent should set `done: true` for completed tasks"
         )
+
+    elif any(not task.done for task in plan.tasks):
+        result.add_warning("Some tasks are still marked incomplete")
 
     suspicious_patterns = [
         (r"\.github/workflows/", "CI workflow changes"),
@@ -200,6 +236,30 @@ def validate_changes_against_plan(
             result.add_warning(f"Unexpected {label} – verify these are intentional: {matching}")
 
     return result
+
+
+def warn_on_plan_drift(session_id: str, plan_path: Path, result: ValidationResult) -> None:
+    """Compare editable plan content with the preserved initial context, advisory only."""
+    try:
+        original_path = checked_session_path(SESSIONS_DIR, session_id, "context/PLAN.md")
+        original = parse_plan(original_path.read_text(encoding="utf-8-sig"), strict=True)
+        current = parse_plan(plan_path.read_text(encoding="utf-8-sig"), strict=True)
+    except (OSError, UnicodeError, ValueError):
+        result.add_warning(
+            "Original or current plan is unavailable or invalid; plan drift not checked"
+        )
+        return
+
+    def without_completion(plan: PlanModel) -> dict:
+        data = plan.model_dump()
+        for task in data["tasks"]:
+            task.pop("done", None)
+        return data
+
+    if without_completion(original) != without_completion(current):
+        result.add_warning(
+            "Plan content differs from initial session context; review changes before acceptance"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -270,9 +330,14 @@ def render_validation_report(
         "",
     ]
 
-    # Plan Compliance
-    plan_status = "✅ PASS" if plan_result.is_valid else "❌ FAIL"
-    lines.append(f"## Plan Compliance: {plan_status}")
+    def status(result: ValidationResult) -> str:
+        if result.errors:
+            return "FAIL"
+        return "WARNINGS" if result.warnings else "PASS"
+
+    # Plan Structure
+    plan_status = status(plan_result)
+    lines.append(f"## Plan Structure: {plan_status}")
     lines.append("")
     if plan_result.errors:
         lines.append("### Errors")
@@ -286,8 +351,11 @@ def render_validation_report(
         lines.append("")
 
     # Change Analysis
-    changes_status = "✅ PASS" if changes_result.is_valid else "❌ FAIL"
-    lines.append(f"## Change Analysis: {changes_status}")
+    changes_status = status(changes_result)
+    lines.append(f"## Change Analysis (heuristic): {changes_status}")
+    lines.append(
+        "Filename keywords and self-reported task completion are advisory; no acceptance tests are executed."
+    )
     lines.append("")
     if changes_result.errors:
         lines.append("### Errors")
@@ -320,7 +388,7 @@ def render_validation_report(
     audit_entries = read_session_audit(session_id)
     android_cmds = [e for e in audit_entries if e.get("event") == "android_command"]
     if android_cmds:
-        lines.append("## Used Android CLI Commands")
+        lines.append("## Recorded Android CLI Commands")
         lines.append("")
         for entry in android_cmds:
             cmd = entry.get("details", {}).get("command", "unknown")
@@ -328,13 +396,14 @@ def render_validation_report(
             lines.append(f"- `{cmd}` at {ts}")
         lines.append("")
 
-    # Token Hygiene Score
-    lines.append("## Token Hygiene Score")
+    # Session Age Guidance
+    lines.append("## Session Age Guidance")
     lines.append("")
 
     session_age_str = "unknown"
-    context_pressure = "Low"
+    context_pressure = "Unknown"
     if created_at:
+        context_pressure = "Low"
         age_seconds = (now - created_at).total_seconds()
         age_hours = age_seconds / 3600
         if age_hours < 1:
@@ -360,15 +429,15 @@ def render_validation_report(
 
     lines.append(f"- **Session Age:** {session_age_str}")
     lines.append(
-        f"- **Context Files Injected:** {', '.join(context_files) if context_files else 'none detected'}"
+        f"- **Context Files Present:** {', '.join(context_files) if context_files else 'none detected'}"
     )
-    lines.append(f"- **Estimated Context Pressure:** {context_pressure}")
+    lines.append(f"- **Age-based Reminder:** {context_pressure}")
 
-    recommendation = "Session looks healthy."
+    recommendation = (
+        "Check your agent for actual context usage; session age is not a token measurement."
+    )
     if context_pressure == "High":
-        recommendation = (
-            "Run `/compact` and summarize key decisions to WORKSPACE.md before next session."
-        )
+        recommendation = "Check context usage with your agent; summarize key decisions to WORKSPACE.md before the next session."
     elif context_pressure == "Medium":
         recommendation = "Consider wrapping up soon to keep context fresh."
 
@@ -383,19 +452,19 @@ def write_validation_report(
     content: str,
 ) -> Path:
     """Write validation-report.md to sessions/{id}/output/."""
-    output_dir = SESSIONS_DIR / session_id / "output"
+    output_dir = checked_session_path(SESSIONS_DIR, session_id, "output")
     output_dir.mkdir(parents=True, exist_ok=True)
-    report_path = output_dir / "validation-report.md"
-    report_path.write_text(content, encoding="utf-8")
+    report_path = checked_session_path(SESSIONS_DIR, session_id, "output/validation-report.md")
+    atomic_write_text(report_path, content)
     return report_path
 
 
 def write_used_skills_json(session_id: str, skills: list[str]) -> Path:
     """Write used-skills.json to sessions/{id}/output/."""
-    output_dir = SESSIONS_DIR / session_id / "output"
+    output_dir = checked_session_path(SESSIONS_DIR, session_id, "output")
     output_dir.mkdir(parents=True, exist_ok=True)
-    skills_path = output_dir / "used-skills.json"
-    skills_path.write_text(json.dumps({"used_skills": skills}, indent=2), encoding="utf-8")
+    skills_path = checked_session_path(SESSIONS_DIR, session_id, "output/used-skills.json")
+    atomic_write_text(skills_path, json.dumps({"used_skills": skills}, indent=2))
     return skills_path
 
 

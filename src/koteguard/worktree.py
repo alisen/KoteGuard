@@ -19,6 +19,8 @@ from koteguard.config import (
     WORKTREES_DIR,  # noqa: F401 — imported for test-patching
     append_audit,  # noqa: F401 — imported for test-patching
     append_session_audit,
+    atomic_write_text,
+    checked_session_path,
     load_global_config,
 )
 from koteguard.models import AgentMode, SessionMeta, SessionStatus
@@ -37,9 +39,7 @@ def _slugify(text: str) -> str:
 
 
 def _session_meta_path(session_id: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", session_id):
-        raise ValueError("Invalid session ID")
-    return SESSIONS_DIR / session_id / "meta.json"
+    return checked_session_path(SESSIONS_DIR, session_id, "meta.json")
 
 
 def load_session(session_id: str) -> SessionMeta | None:
@@ -48,17 +48,17 @@ def load_session(session_id: str) -> SessionMeta | None:
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
-    return SessionMeta.model_validate(data)
+    meta = SessionMeta.model_validate(data)
+    if meta.session_id != session_id:
+        raise ValueError("Session metadata ID does not match directory")
+    return meta
 
 
 def save_session(meta: SessionMeta) -> None:
     """Persist session metadata."""
     path = _session_meta_path(meta.session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(meta.model_dump(mode="json"), indent=2, default=str),
-        encoding="utf-8",
-    )
+    atomic_write_text(path, json.dumps(meta.model_dump(mode="json"), indent=2, default=str))
 
 
 def list_sessions() -> list[SessionMeta]:
@@ -70,8 +70,9 @@ def list_sessions() -> list[SessionMeta]:
         meta_file = session_dir / "meta.json"
         if meta_file.exists():
             try:
-                data = json.loads(meta_file.read_text(encoding="utf-8"))
-                sessions.append(SessionMeta.model_validate(data))
+                meta = load_session(session_dir.name)
+                if meta is not None:
+                    sessions.append(meta)
             except Exception:
                 pass
     # Sort by created_at so active[-1] always returns the most recently created session.
@@ -171,16 +172,30 @@ class WorktreeEngine:
         self,
         session_id: str,
         files: dict[str, Path],
+        *,
+        required: set[str] | None = None,
+        source_root: Path | None = None,
     ) -> None:
-        """Copy plan/task/instruction files into sessions/{id}/context/."""
-        context_dir = SESSIONS_DIR / session_id / "context"
+        """Copy session context, keeping missing optional inputs distinct from failures."""
+        required = required or set()
+        context_dir = checked_session_path(SESSIONS_DIR, session_id, "context")
         context_dir.mkdir(parents=True, exist_ok=True)
         for dest_name, src_path in files.items():
-            if src_path.exists():
-                try:
-                    shutil.copy2(src_path, context_dir / dest_name)
-                except Exception:
-                    pass
+            if Path(dest_name).name != dest_name or not dest_name:
+                raise ValueError(f"Invalid context filename: {dest_name}")
+            if source_root is not None and not src_path.resolve().is_relative_to(
+                source_root.resolve()
+            ):
+                raise ValueError(f"Context source escapes worktree: {dest_name}")
+            if not src_path.exists():
+                if dest_name in required:
+                    raise FileNotFoundError(f"Required context missing: {dest_name}")
+                continue
+            if src_path.is_symlink() or not src_path.is_file():
+                raise ValueError(f"Refusing nonregular context file: {dest_name}")
+            destination = checked_session_path(SESSIONS_DIR, session_id, f"context/{dest_name}")
+            with src_path.open("rb") as source, destination.open("xb") as target:
+                shutil.copyfileobj(source, target)
 
     @contextmanager
     def _checked_repos(self, meta: SessionMeta) -> Iterator[tuple[git.Repo, git.Repo]]:
@@ -312,24 +327,14 @@ class WorktreeEngine:
             tip = wt.head.commit.hexsha
             # Persistent GitPython subprocesses hold the worktree directory open on Windows.
             wt.close()
-            generated_docs = {
-                "PLAN.md",
-                "TASK.md",
-                "AGENTS.md",
-                "WORKSPACE.md",
-                ".github/copilot-instructions.md",
-                ".github/instructions/security.instructions.md",
-            }
-            committed_stubs = set(self.changed_files(meta)) & (
-                set(meta.generated_files) - generated_docs
-            )
+            committed_stubs = set(self.changed_files(meta)) & set(meta.generated_files)
             if committed_stubs:
                 raise CleanupError(
                     f"Committed KoteGuard placeholder or session-only guidance paths: {sorted(committed_stubs)!r}; "
                     "remove them from the commit before accepting."
                 )
             history_dir = self._history_dir(meta.project_root, session_id)
-            history_dir.mkdir(parents=True, exist_ok=True)
+            history_dir.mkdir(parents=True, exist_ok=False)
             patch_content = repo.git.diff(f"{meta.base_commit}...{tip}", "--binary")
             (history_dir / "changes.diff").write_text(patch_content, encoding="utf-8")
             self._archive_accept(session_id, meta.worktree_path, history_dir)
@@ -401,6 +406,7 @@ class WorktreeEngine:
         with self._checked_repos(meta) as (repo, wt):
             wt.close()
             history_dir = self._history_dir(meta.project_root, session_id)
+            history_dir.mkdir(parents=True, exist_ok=False)
             self._archive_discard(session_id, history_dir)
             self._remove_worktree(meta, repo, discard=True)
             self._complete(meta, SessionStatus.DISCARDED, history_dir, "worktree_discarded")
@@ -422,25 +428,39 @@ class WorktreeEngine:
             },
         )
 
+    @staticmethod
+    def _archive_file(
+        root: Path, relative: str, history_dir: Path, *, name: str | None = None
+    ) -> None:
+        src = root / relative
+        if not src.exists() and not src.is_symlink():
+            return
+        if (
+            src.is_symlink()
+            or not src.is_file()
+            or not src.resolve().is_relative_to(root.resolve())
+        ):
+            raise CleanupError(f"Refusing to archive nonlocal or nonregular file: {relative}")
+        dest = history_dir / (name or src.name)
+        with src.open("rb") as source, dest.open("xb") as target:
+            shutil.copyfileobj(source, target)
+
     def _archive_accept(self, session_id: str, worktree_path: Path, history_dir: Path) -> None:
         """Archive session context; failures must stop cleanup."""
         history_dir.mkdir(parents=True, exist_ok=True)
         for fname in ("PLAN.md", "TASK.md"):
-            src = worktree_path / fname
-            if src.exists():
-                shutil.copy2(src, history_dir / fname)
+            self._archive_file(worktree_path, fname, history_dir)
+        self._archive_file(
+            SESSIONS_DIR / session_id, "context/PLAN.md", history_dir, name="initial-plan.md"
+        )
         for relative in ("logs/audit.jsonl", "output/validation-report.md"):
-            src = SESSIONS_DIR / session_id / relative
-            if src.exists():
-                shutil.copy2(src, history_dir / src.name)
+            self._archive_file(SESSIONS_DIR / session_id, relative, history_dir)
 
     def _archive_discard(self, session_id: str, history_dir: Path) -> None:
         """On discard, archive the original plan and audit log."""
         history_dir.mkdir(parents=True, exist_ok=True)
         for relative in ("context/PLAN.md", "logs/audit.jsonl"):
-            src = SESSIONS_DIR / session_id / relative
-            if src.exists():
-                shutil.copy2(src, history_dir / src.name)
+            self._archive_file(SESSIONS_DIR / session_id, relative, history_dir)
 
     def _remove_worktree(self, meta: SessionMeta, repo: git.Repo, *, discard: bool) -> None:
         """Use Git itself; never fall back to recursively deleting a directory."""
@@ -453,4 +473,11 @@ class WorktreeEngine:
     def _history_dir(self, project_root: Path, session_id: str) -> Path:
         timestamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S")
         slug = _slugify(session_id)
-        return project_root / ".kote" / "history" / f"{timestamp}-{slug}"
+        archive_root = project_root / ".kote" / "history"
+        if (
+            (project_root / ".kote").is_symlink()
+            or archive_root.is_symlink()
+            or not archive_root.resolve().is_relative_to(project_root.resolve())
+        ):
+            raise CleanupError("Refusing to archive outside project history.")
+        return archive_root / f"{timestamp}-{uuid.uuid4().hex[:8]}-{slug}"

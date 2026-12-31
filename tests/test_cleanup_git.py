@@ -271,3 +271,17 @@ def test_windows_live_agent_lock_does_not_report_success(session):
     result = run("test", "--accept", "--force")
     assert result.exit_code == 0, result.output
     assert load_session("test").status == "completed"
+
+
+def test_committed_generated_plan_refused(session):
+    repo, meta, wt = session
+    meta.generated_files = ["PLAN.md"]
+    save_session(meta)
+    (meta.worktree_path / "PLAN.md").write_text("private planning context")
+    wt.index.add(["PLAN.md"])
+    wt.index.commit("accidental plan commit")
+    result = run("test", "--accept", "--force")
+    assert result.exit_code == 1, result.output
+    assert "session-only guidance" in result.output
+    assert meta.worktree_path.exists()
+    assert not (meta.project_root / "PLAN.md").exists()

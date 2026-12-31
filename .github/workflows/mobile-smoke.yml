@@ -1,0 +1,81 @@
+name: Mobile SDK smoke
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android emulator fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: koteguard-dists
+          path: dist
+      - name: Install exact tested wheel
+        run: python -m pip install --no-cache-dir -c constraints.txt dist/koteguard-*.whl
+      - name: Install pinned Gradle toolchain and Android system image
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          # Official release checksum: https://gradle.org/release-checksums/#8.9
+          curl --fail --location --silent --show-error --max-time 180 https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$RUNNER_TEMP/gradle-8.9-bin.zip"
+          printf '%s  %s\n' d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab "$RUNNER_TEMP/gradle-8.9-bin.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/gradle-8.9-bin.zip" -d "$RUNNER_TEMP"
+          echo "KOTE_TEST_GRADLE=$RUNNER_TEMP/gradle-8.9/bin/gradle" >> "$GITHUB_ENV"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64'
+          # Standard GitHub Linux runners support /dev/kvm acceleration.
+          test -e /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          echo no | avdmanager create avd --force --name kote-ci --package 'system-images;android-35;google_apis;x86_64'
+      - name: Boot emulator and run installed KoteGuard against actual app
+        shell: bash
+        run: |
+          set -euo pipefail
+          emulator -avd kote-ci -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tests/e2e_mobile.py" android
+          echo "Android app launched and runtime sentinel verified at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  ios:
+    name: iOS simulator fixture
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: koteguard-dists
+          path: dist
+      - name: Install exact tested wheel
+        run: python -m pip install --no-cache-dir -c constraints.txt dist/koteguard-*.whl
+      - name: Build SwiftUI fixture and verify runtime on available iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tests/e2e_mobile.py" ios
+          echo "iOS app launched and runtime sentinel verified at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

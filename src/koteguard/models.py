@@ -73,7 +73,7 @@ class TaskModel(BaseModel):
 
 
 class PlanModel(BaseModel):
-    """Represents the contents of a PLAN.md file (source of truth spec)."""
+    """Represents the current editable PLAN.md, not an immutable approved specification."""
 
     spec_version: str = Field(default="1.0", description="KoteGuard spec format version")
     title: str = Field(..., min_length=1)

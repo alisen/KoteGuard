@@ -31,10 +31,12 @@ git switch -c fix/your-change
 Run the same checks as CI:
 
 ```sh
-python -m ruff check src/ tests/
-python -m ruff format --check src/ tests/
+python -m ruff check src/ tests/ .github/scripts/
+python -m ruff format --check src/ tests/ .github/scripts/
 python -m pytest -q --cov=koteguard --cov-fail-under=88
 ```
+
+Review the [release readiness checklist](RELEASE_CHECKLIST.md) when preparing a release.
 
 If your change affects packaging, build the wheel and check the installed package, not just the source checkout. If you have not tested a platform, say so in the PR.
 

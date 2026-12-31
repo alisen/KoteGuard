@@ -104,7 +104,7 @@ class TestValidatePlanFile:
         result = validate_plan_file(plan_file)
         assert not result.is_valid
 
-    def test_placeholder_task_warns(self, tmp_path):
+    def test_placeholder_task_rejected(self, tmp_path):
         md = """# My Plan
 
 ## Objectives
@@ -121,7 +121,37 @@ class TestValidatePlanFile:
 """
         plan_file = _write(tmp_path / "PLAN.md", md)
         result = validate_plan_file(plan_file)
-        assert any("placeholder" in w.lower() for w in result.warnings)
+        assert not result.is_valid
+        assert any("placeholder" in e.lower() for e in result.errors)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "hello",
+            "---\ntitle: malformed\ntasks: [broken\n---\n# Valid-looking body",
+            "---\ntitle: missing closing delimiter",
+            "---\n---\n# Valid-looking body",
+        ],
+    )
+    def test_invalid_plan_rejected_by_both_checks(self, tmp_path, content):
+        path = _write(tmp_path / "PLAN.md", content)
+        assert not validate_plan_file(path).is_valid
+        assert not validate_changes_against_plan(tmp_path, path, ["theme.py"]).is_valid
+
+    def test_duplicate_task_ids_rejected(self, tmp_path):
+        plan = _valid_plan_md().replace("id: t2", "id: t1")
+        path = _write(tmp_path / "PLAN.md", plan)
+        assert not validate_plan_file(path).is_valid
+
+    def test_delimiter_inside_yaml_value_does_not_break_plan(self, tmp_path):
+        plan = PlanModel(
+            title="Before --- after",
+            objectives=["Implement"],
+            tasks=["Update theme"],
+            definition_of_done=["Test"],
+        )
+        path = _write(tmp_path / "PLAN.md", render_plan(plan))
+        assert validate_plan_file(path).is_valid
 
     def test_unknown_estimated_time_warns(self, tmp_path):
         plan = PlanModel(
@@ -296,10 +326,10 @@ class TestValidationReport:
             )
 
         assert "Validation Report" in report
-        assert "Plan Compliance" in report
+        assert "Plan Structure" in report
         assert "Change Analysis" in report
         assert "Skills Compliance" in report
-        assert "Token Hygiene Score" in report
+        assert "Session Age Guidance" in report
 
     def test_report_shows_errors(self, tmp_path):
         from unittest.mock import patch
@@ -337,3 +367,38 @@ class TestValidationReport:
         assert skills_path.exists()
         data = json.loads(skills_path.read_text())
         assert "navigation3" in data["used_skills"]
+
+
+def test_duplicate_yaml_keys_rejected(tmp_path):
+    content = _valid_plan_md().replace(
+        "title: Add dark mode", "title: Add dark mode\ntitle: Different scope"
+    )
+    path = _write(tmp_path / "PLAN.md", content)
+    assert not validate_plan_file(path).is_valid
+
+
+def test_unmatched_files_warn_even_if_one_file_matches(tmp_path):
+    path = _write(tmp_path / "PLAN.md", _valid_plan_md())
+    result = validate_changes_against_plan(tmp_path, path, ["theme.py", "unrelated.ini"])
+    assert result.is_valid
+    assert any("unrelated.ini" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("completion_only", [True, False])
+def test_original_plan_drift_is_advisory(tmp_path, monkeypatch, completion_only):
+    from koteguard import validation
+
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(validation, "SESSIONS_DIR", sessions)
+    original = _valid_plan_md()
+    _write(sessions / "sess/context/PLAN.md", original)
+    content = (
+        original.replace("done: false", "done: true")
+        if completion_only
+        else original.replace("Update theme", "Delete feature")
+    )
+    path = _write(tmp_path / "PLAN.md", content)
+    result = ValidationResult()
+    validation.warn_on_plan_drift("sess", path, result)
+    assert result.is_valid
+    assert bool(result.warnings) is (not completion_only)

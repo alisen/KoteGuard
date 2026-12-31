@@ -35,7 +35,7 @@ _SKILL_KEYWORDS: dict[str, list[str]] = {
         "enableEdgeToEdge",
         "edge-to-edge",
     ],
-    "agp9": ["com.android.tools.build:gradle:9", "agp9", "8.0", "AGP 9"],
+    "agp9": ["com.android.tools.build:gradle:9", "agp9", "AGP 9"],
     "compose-migration": [
         "androidx.compose",
         "jetpack compose",
@@ -94,7 +94,7 @@ def _has_extension_dir(root: Path, ext: str, max_depth: int = 2) -> bool:
     """Check if any directory with given extension exists (e.g. .xcodeproj)."""
     for depth in range(max_depth + 1):
         prefix = "/".join(["*"] * depth) + ("/" if depth else "")
-        if list(root.glob(f"{prefix}*{ext}")):
+        if any(p.is_dir() for p in root.glob(f"{prefix}*{ext}")):
             return True
     return False
 
@@ -113,10 +113,10 @@ def _parse_build_gradle(path: Path) -> dict[str, Any]:
         return info
 
     patterns = {
-        "android_package": r'applicationId\s+["\']([^"\']+)["\']',
-        "android_min_sdk": r"minSdk(?:Version)?\s+(\d+)",
-        "android_target_sdk": r"targetSdk(?:Version)?\s+(\d+)",
-        "android_compile_sdk": r"compileSdk(?:Version)?\s+(\d+)",
+        "android_package": r'applicationId\s*(?:=\s*)?["\']([^"\']+)["\']',
+        "android_min_sdk": r"minSdk(?:Version)?\s*(?:=\s*)?(\d+)",
+        "android_target_sdk": r"targetSdk(?:Version)?\s*(?:=\s*)?(\d+)",
+        "android_compile_sdk": r"compileSdk(?:Version)?\s*(?:=\s*)?(\d+)",
     }
     for key, pat in patterns.items():
         m = re.search(pat, text)
@@ -201,7 +201,7 @@ class ProjectScanner:
             info = self._enrich_ios(info)
 
         # Auto-suggest skills based on project features
-        info.detected_skills = list(set(info.detected_skills) | set(self._suggest_skills(info)))
+        info.detected_skills = sorted(set(info.detected_skills) | set(self._suggest_skills(info)))
 
         if project_type in (ProjectType.IOS, ProjectType.MONOREPO):
             info.ios_detected_skills = self._scan_for_ios_skills()
@@ -215,9 +215,26 @@ class ProjectScanner:
     # ------------------------------------------------------------------
 
     def _is_android(self) -> bool:
-        return any(
-            _has_file(self.root, sig) for sig in _ANDROID_SIGNATURES if not sig.startswith(".")
-        )
+        # Gradle itself is also used for server/JVM projects. Require a mobile
+        # marker rather than calling every Gradle checkout an Android app.
+        if _has_file(self.root, "AndroidManifest.xml", max_depth=5):
+            return True
+        markers = ("com.android.", "androidx.", "libs.plugins.android", "android {")
+        for filename in ("build.gradle", "build.gradle.kts", "libs.versions.toml"):
+            for path in _find_files(self.root, filename):
+                if (
+                    not path.is_file()
+                    or path.is_symlink()
+                    or not path.resolve().is_relative_to(self.root.resolve())
+                ):
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if any(marker in text for marker in markers):
+                    return True
+        return False
 
     def _is_ios(self) -> bool:
         return any(_has_extension_dir(self.root, ext) for ext in _IOS_SIGNATURES)
@@ -271,7 +288,7 @@ class ProjectScanner:
 
     def _detect_frameworks(self, project_type: ProjectType) -> list[str]:
         frameworks: list[str] = []
-        if project_type == ProjectType.ANDROID:
+        if project_type in (ProjectType.ANDROID, ProjectType.MONOREPO):
             frameworks.append("Android SDK")
             if _has_file(self.root, "build.gradle") or _has_file(self.root, "build.gradle.kts"):
                 frameworks.append("Gradle")
@@ -287,7 +304,7 @@ class ProjectScanner:
                         break
                 except OSError:
                     pass
-        elif project_type == ProjectType.IOS:
+        if project_type in (ProjectType.IOS, ProjectType.MONOREPO):
             frameworks.append("UIKit/SwiftUI")
             if (self.root / "Podfile").exists():
                 frameworks.append("CocoaPods")
