@@ -156,7 +156,11 @@ def test_android_smoke_uses_resolved_tools_and_runtime_gate():
     assert 'source "$GITHUB_WORKSPACE/.github/scripts/setup_android_sdk_env.sh"' in setup
     assert '"$android_tools_bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install' in setup
     assert "'platform-tools' 'emulator'" in setup
-    assert '"$android_tools_bin/avdmanager" create avd' in setup
+    assert 'source "$GITHUB_WORKSPACE/.github/scripts/create_android_avd.sh"' in runtime
+    assert runtime.index("create_android_avd.sh") < runtime.index("-avd kote-ci")
+    assert "export ANDROID_SERIAL=emulator-5554" in runtime
+    assert 'kill -0 "$1"' in runtime
+    assert '"$ANDROID_HOME/emulator/emulator" -avd kote-ci -port 5554' in runtime
     assert '"$ANDROID_HOME/emulator/emulator" -accel-check' in setup
     assert 'python "$GITHUB_WORKSPACE/tests/e2e_mobile.py" android' in runtime
     assert "trap cleanup EXIT" in runtime

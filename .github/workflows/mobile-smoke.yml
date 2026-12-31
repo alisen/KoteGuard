@@ -45,27 +45,40 @@ jobs:
           test -r /dev/kvm
           test -w /dev/kvm
           "$ANDROID_HOME/emulator/emulator" -accel-check
-          echo no | "$android_tools_bin/avdmanager" create avd --force --name kote-ci --package 'system-images;android-35;google_apis;x86_64'
       - name: Boot emulator and run installed KoteGuard against actual app
         shell: bash
         run: |
           set -euo pipefail
-          emulator -avd kote-ci -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          # Create and boot in the same shell with explicit, isolated AVD paths.
+          source "$GITHUB_WORKSPACE/.github/scripts/create_android_avd.sh"
+          export ANDROID_SERIAL=emulator-5554
+          "$ANDROID_HOME/emulator/emulator" -avd kote-ci -port 5554 -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader -no-boot-anim > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           cleanup() {
             status=$?
             if [[ "$status" != 0 ]]; then
               echo "::group::Emulator diagnostics"
               tail -n 100 "$RUNNER_TEMP/emulator.log" || true
+              timeout 10 adb devices -l || true
               echo "::endgroup::"
             fi
-            adb emu kill >/dev/null 2>&1 || true
+            timeout 10 adb emu kill >/dev/null 2>&1 || true
             kill "$emulator_pid" 2>/dev/null || true
             exit "$status"
           }
           trap cleanup EXIT
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          # Observe the actual child process, not only ADB's availability.
+          # A failed emulator must not waste the entire boot timeout.
+          timeout 480 bash -c '
+            while kill -0 "$1" 2>/dev/null; do
+              if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; then
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "Android emulator exited before boot completed" >&2
+            exit 1
+          ' _ "$emulator_pid"
           cd "$RUNNER_TEMP"
           python "$GITHUB_WORKSPACE/tests/e2e_mobile.py" android
           echo "Android app launched and runtime sentinel verified at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

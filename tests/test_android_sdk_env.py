@@ -119,3 +119,100 @@ def test_setup_fails_closed(runner, failure):
     result = run(env)
     assert result.returncode != 0
     assert env_file.read_text() == path_file.read_text() == ""
+
+
+def run_avd(runner, mode):
+    sdk, _, _, _, env = runner
+    bin_path = tools(sdk, "latest")
+    temp = sdk.parent / "runner temp"
+    temp.mkdir()
+    avd_manager = bin_path / "avdmanager"
+    avd_manager.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+test "$ANDROID_USER_HOME" = "$ANDROID_SDK_HOME/.android"
+test "$ANDROID_EMULATOR_HOME" = "$ANDROID_USER_HOME"
+test "$ANDROID_AVD_HOME" = "$ANDROID_USER_HOME/avd"
+test "$ANDROID_SDK_HOME" = "$RUNNER_TEMP/kote-android"
+test "$*" = "create avd --force --name kote-ci --package system-images;android-35;google_apis;x86_64 -p $ANDROID_AVD_HOME/kote-ci.avd"
+read -r answer
+test "$answer" = no
+if [[ "$MODE" = create-fails ]]; then exit 9; fi
+mkdir -p "$ANDROID_AVD_HOME/kote-ci.avd"
+if [[ "$MODE" = wrong-path ]]; then
+    printf 'path=/other/kote-ci.avd\n' > "$ANDROID_AVD_HOME/kote-ci.ini"
+elif [[ "$MODE" != missing-registration ]]; then
+    printf 'path=%s/kote-ci.avd\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/kote-ci.ini"
+fi
+if [[ "$MODE" != missing-config ]]; then
+    printf 'abi.type=x86_64\n' > "$ANDROID_AVD_HOME/kote-ci.avd/config.ini"
+fi
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    emulator = sdk / "emulator/emulator"
+    executable(emulator)
+    emulator.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+test "$1" = -list-avds
+test "$ANDROID_AVD_HOME" = "$RUNNER_TEMP/kote-android/.android/avd"
+if [[ "$MODE" = list-fails ]]; then exit 9; fi
+if [[ "$MODE" = not-listed ]]; then printf 'kote-ci-other\n'; else printf 'kote-ci\n'; fi
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    env.update(
+        {
+            "RUNNER_TEMP": shell_path(temp),
+            "MODE": mode,
+            "ANDROID_SDK_HOME": "/inherited/sdk",
+            "ANDROID_USER_HOME": "/inherited/user",
+            "ANDROID_EMULATOR_HOME": "/inherited/emulator",
+            "ANDROID_AVD_HOME": "/inherited/avd",
+        }
+    )
+    return subprocess.run(
+        [
+            bash_path(),
+            "--noprofile",
+            "--norc",
+            "-c",
+            'set -euo pipefail; source "$1"; source "$2"; printf "%s\\n" "$ANDROID_AVD_HOME"',
+            "fixture",
+            shell_path(SCRIPT),
+            shell_path(ROOT / ".github/scripts/create_android_avd.sh"),
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+
+
+def test_android_avd_isolated_creation_and_discovery(runner):
+    result = run_avd(runner, "ok")
+    assert result.returncode == 0, result.stderr
+    assert "Verified AVD kote-ci" in result.stdout
+    assert "runner temp/kote-android/.android/avd" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("create-fails", "AVD creation failed"),
+        ("wrong-path", "AVD registration or configuration"),
+        ("missing-registration", "AVD registration or configuration"),
+        ("missing-config", "AVD registration or configuration"),
+        ("list-fails", "Emulator could not enumerate AVDs"),
+        ("not-listed", "not visible to the emulator"),
+    ],
+)
+def test_android_avd_setup_fails_closed(runner, mode, message):
+    result = run_avd(runner, mode)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert "Verified AVD" not in result.stdout
