@@ -19,6 +19,8 @@ env:
 
 jobs:
   sync:
+    if: toJSON(github.event.repository.private) == 'false'
+    timeout-minutes: 15
     name: Fetch & diff android/skills
     runs-on: ubuntu-latest
     permissions:

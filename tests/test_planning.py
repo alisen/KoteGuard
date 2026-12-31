@@ -589,9 +589,9 @@ class TestRenderCopilotInstructions:
 
     def test_worktree_isolation_notice(self):
         instructions = render_copilot_instructions(self._plan(), self._ws(), "sess-abc")
-        assert (
-            "isolated git worktree" in instructions.lower() or "NOT in the primary" in instructions
-        )
+        assert "separate Git working directory" in instructions
+        assert "shares Git metadata" in instructions
+        assert "not a security sandbox" in instructions
 
 
 # ---------------------------------------------------------------------------
@@ -602,7 +602,9 @@ class TestRenderCopilotInstructions:
 class TestRenderSecurityInstructions:
     def test_contains_deny_by_default_rules(self):
         result = render_security_instructions()
-        assert "Deny-by-Default" in result or "No secrets" in result
+        assert "Agent guidance" in result
+        assert "No secrets" in result
+        assert "not enforced filesystem" in result
 
     def test_android_section_for_android_type(self):
         result = render_security_instructions(project_type="android", android_cli_enabled=True)

@@ -1,0 +1,36 @@
+name: Nightly Git recovery
+
+on:
+  schedule:
+    - cron: '15 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-nightly
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    # No external service or secret is used. Do not opt into metered private runs.
+    if: toJSON(github.event.repository.private) == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Build and install wheel
+        run: |
+          python -m pip install --no-cache-dir build==1.5.0 setuptools==84.2.1 wheel==0.48.0
+          python -m build --wheel --no-isolation
+          python -m pip install --no-cache-dir -c constraints.txt dist/koteguard-*.whl
+      - name: Real Git failures, interleaving and interrupted process recovery
+        run: |
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tests/e2e_recovery.py" --posix-barriers

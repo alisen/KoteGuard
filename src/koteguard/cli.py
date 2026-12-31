@@ -142,7 +142,22 @@ def _active_session(session: str | None):
             meta = load_session(session)
         else:
             active = [s for s in list_sessions() if s.status == "active"]
-            meta = active[-1] if active else None
+            cwd = Path.cwd().resolve()
+            matching_worktrees = [
+                s for s in active if cwd.is_relative_to(s.worktree_path.resolve())
+            ]
+            matching_projects = [s for s in active if cwd.is_relative_to(s.project_root.resolve())]
+            matching = matching_worktrees or matching_projects
+            if matching:
+                meta = matching[-1]
+            elif active:
+                err_console.print(
+                    "[red]No active session in this project; specify a session ID.[/]"
+                )
+                raise typer.Exit(1)
+            else:
+                meta = None
+
     except (ValueError, OSError) as exc:
         err_console.print(f"[red]Cannot load session:[/] {exc}")
         raise typer.Exit(1) from exc
@@ -161,8 +176,11 @@ def _require_git_repo(path: Path = Path.cwd()) -> Path:
 
     try:
         with git.Repo(path, search_parent_directories=True) as repo:
+            if repo.working_tree_dir is None:
+                err_console.print("[red]A bare Git repository has no working tree.[/]")
+                raise typer.Exit(1)
             return Path(repo.working_tree_dir)
-    except git.InvalidGitRepositoryError:
+    except (git.InvalidGitRepositoryError, git.NoSuchPathError):
         err_console.print("[bold red]Error:[/] Not inside a git repository. Run `git init` first.")
         raise typer.Exit(1) from None
 
@@ -216,6 +234,8 @@ def prep(
     import questionary
 
     from koteguard.config import (
+        atomic_write_text,
+        checked_local_path,
         ensure_project_exclude,
         load_global_config,
         load_project_config,
@@ -243,6 +263,15 @@ def prep(
     _print_banner()
     project_root = _require_git_repo(project or Path.cwd())
     kote_dir = project_kote_dir(project_root)
+    # Do not read or write project-local state through a redirected directory.
+    local_config_path = kote_dir / "local.toml"
+    workspace_path = kote_dir / "WORKSPACE.md"
+    if any(
+        path.is_symlink() or not path.resolve().is_relative_to(project_root.resolve())
+        for path in (kote_dir, local_config_path, workspace_path)
+    ):
+        err_console.print("[red]Refusing redirected project configuration or workspace.[/]")
+        raise typer.Exit(1)
 
     # ── Resolve feature flags ────────────────────────────────────────────
     android_cli_enabled = resolve_android_cli_enabled(project_root)
@@ -262,7 +291,7 @@ def prep(
     info = scanner.scan()
 
     console.print(
-        f"  Detected: [bold]{info.project_type.value}[/] (confidence {info.confidence:.0%})"
+        f"  Detected: [bold]{info.project_type.value}[/] (heuristic match; verify project type)"
     )
     console.print(f"  Project name: [bold]{info.project_name}[/]")
 
@@ -420,10 +449,30 @@ def prep(
     # ── Phase 2: Create worktree + sensitive file stubs ──────────────────
     console.print("\n[bold cyan]Phase 2:[/] Creating worktree…")
 
-    for reserved in ("PLAN.md", "TASK.md"):
-        if (project_root / reserved).exists() or (project_root / reserved).is_symlink():
+    # HEAD can still contain a locally removed file; the new worktree is
+    # created from HEAD, not from the uncommitted state.
+    import git
+
+    reserved = ("PLAN.md", "TASK.md", ".kote/local.toml", ".kote/WORKSPACE.md")
+    with git.Repo(project_root) as repo:
+        if not repo.head.is_valid():
+            err_console.print("[red]Create an initial commit before preparing a worktree.[/]")
+            raise typer.Exit(1)
+        head_paths = {
+            name.casefold()
+            for name in repo.git.ls_tree("-r", "--name-only", "-z", "HEAD").split("\0")
+        }
+        index_paths = {name.casefold() for name in repo.git.ls_files("-z").split("\0")}
+
+    for name in reserved:
+        path = project_root / name
+        if (
+            name.casefold() in head_paths
+            or name.casefold() in index_paths
+            or (name in ("PLAN.md", "TASK.md") and (path.exists() or path.is_symlink()))
+        ):
             err_console.print(
-                f"[red]Existing {reserved} must be preserved; use a different checkout.[/]"
+                f"[red]Existing or tracked {name} must be preserved; use a different checkout.[/]"
             )
             raise typer.Exit(1)
 
@@ -433,7 +482,9 @@ def prep(
         raise typer.Exit(1)
     if not workspace_exists:
         kote_dir.mkdir(parents=True, exist_ok=True)
-        workspace_path.write_text(render_workspace(ws_model), encoding="utf-8")
+        atomic_write_text(
+            checked_local_path(project_root, ".kote/WORKSPACE.md"), render_workspace(ws_model)
+        )
         console.print(f"  Created [green]{workspace_path.relative_to(project_root)}[/]")
     ensure_project_exclude(project_root)
 
@@ -451,7 +502,7 @@ def prep(
     generated: list[str] = []
 
     def write_generated(relative: str, content: str, *, required: bool = False) -> None:
-        path = meta.worktree_path / relative
+        path = checked_local_path(meta.worktree_path, relative)
         if path.exists() or path.is_symlink():
             if required:
                 raise ValueError(f"Existing generated path must be preserved: {relative}")
@@ -460,12 +511,13 @@ def prep(
         if not path.resolve().is_relative_to(meta.worktree_path.resolve()):
             raise ValueError(f"Generated file escapes the worktree: {relative}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        with path.open("x", encoding="utf-8") as file:
+            file.write(content)
         generated.append(relative)
 
     # Write PLAN.md into worktree
     plan_file = Path(meta.worktree_path) / "PLAN.md"
-    write_generated("PLAN.md", plan_md)
+    write_generated("PLAN.md", plan_md, required=True)
     console.print("  Wrote [green]PLAN.md[/] → worktree")
 
     # Write TASK.md via render_task() (YAML front-matter spec)
@@ -477,10 +529,13 @@ def prep(
             constraints=["Stay on the assigned branch", "No git push"],
         )
         task_md_content = render_task(task_model)
-        write_generated("TASK.md", task_md_content)
+        write_generated("TASK.md", task_md_content, required=True)
         console.print("  Wrote [green]TASK.md[/] → worktree")
     except Exception as exc:
-        console.print(f"  [yellow]⚠ Warning:[/] could not write TASK.md: {exc}")
+        err_console.print(
+            f"[red]Could not create TASK.md; retained session {meta.session_id}: {exc}[/]"
+        )
+        raise typer.Exit(1) from exc
 
     # Write AGENTS.md via templates.py
     try:
@@ -530,17 +585,6 @@ def prep(
     )
     console.print("  Wrote [green]Copilot instructions[/]")
 
-    # Copy context files to sessions/{id}/context/
-    engine.copy_context_files(
-        meta.session_id,
-        {
-            "PLAN.md": plan_file,
-            "TASK.md": Path(meta.worktree_path) / "TASK.md",
-            "copilot-instructions.md": instr_dir / "copilot-instructions.md",
-            "security.instructions.md": sec_dir / "security.instructions.md",
-        },
-    )
-
     # Record only files generated by this session, not arbitrary local files.
     from koteguard.worktree import save_session
 
@@ -551,6 +595,25 @@ def prep(
     meta.android_cli_available = bool(android_cli_enabled and info.android_cli_available)
     meta.ide = ide_enum
     save_session(meta)
+
+    # Copy context files to sessions/{id}/context/ before launching an agent.
+    try:
+        engine.copy_context_files(
+            meta.session_id,
+            {
+                "PLAN.md": plan_file,
+                "TASK.md": Path(meta.worktree_path) / "TASK.md",
+                "copilot-instructions.md": instr_dir / "copilot-instructions.md",
+                "security.instructions.md": sec_dir / "security.instructions.md",
+            },
+            required={"PLAN.md", "TASK.md"},
+            source_root=meta.worktree_path,
+        )
+    except (OSError, ValueError) as exc:
+        err_console.print(
+            f"[red]Could not preserve session context; retained session {meta.session_id}: {exc}[/]"
+        )
+        raise typer.Exit(1) from exc
 
     # Update project local config
     local_cfg = load_project_config(project_root)
@@ -603,7 +666,7 @@ def prep(
 def ide(
     session: Annotated[
         str | None,
-        typer.Argument(help="Session ID (default: most recent active session)"),
+        typer.Argument(help="Session ID (default: most recent active session in this project)"),
     ] = None,
     ide_override: Annotated[
         str | None,
@@ -638,7 +701,7 @@ def ide(
 def cli(
     session: Annotated[
         str | None,
-        typer.Argument(help="Session ID (default: most recent active session)"),
+        typer.Argument(help="Session ID (default: most recent active session in this project)"),
     ] = None,
 ) -> None:
     """Fast path: open a terminal at the agent worktree with full Copilot CLI command."""
@@ -823,16 +886,19 @@ def cleanup(
     else:
         import git
 
+        active = [s for s in list_sessions() if s.status == "active"]
+        if not active:
+            console.print("[dim]No active sessions to clean up.[/]")
+            return
         try:
-            root = Path(engine._get_repo().working_tree_dir).resolve()
-        except (git.GitError, OSError) as exc:
+            with engine._get_repo() as repo:
+                if repo.working_tree_dir is None:
+                    raise ValueError("Bare repository has no working tree")
+                root = Path(repo.working_tree_dir).resolve()
+        except (git.GitError, OSError, ValueError) as exc:
             err_console.print(f"[red]Cannot identify project:[/] {exc}")
             raise typer.Exit(1) from exc
-        targets = [
-            s.session_id
-            for s in list_sessions()
-            if s.status == "active" and s.project_root.resolve() == root
-        ]
+        targets = [s.session_id for s in active if s.project_root.resolve() == root]
         if not all_sessions:
             targets = targets[-1:]
 
@@ -851,6 +917,7 @@ def cleanup(
                     render_validation_report,
                     validate_changes_against_plan,
                     validate_plan_file,
+                    warn_on_plan_drift,
                     write_validation_report,
                 )
 
@@ -861,6 +928,7 @@ def cleanup(
                 changes_result = validate_changes_against_plan(
                     worktree_path, plan_path, changed_files
                 )
+                warn_on_plan_drift(sid, plan_path, changes_result)
                 report_content = render_validation_report(
                     session_id=sid,
                     plan_result=plan_result,
@@ -917,20 +985,19 @@ def _append_workspace_summary(summary: str, project_root: Path | None = None) ->
     Writing to the project-local file ensures future worktrees pick up the
     accumulated knowledge (it is copied into each worktree during kote prep).
     """
-    if project_root is not None:
-        workspace_path = project_root / ".kote" / "WORKSPACE.md"
-    else:
-        workspace_path = Path.home() / ".kote" / "WORKSPACE.md"
+    from koteguard.config import atomic_write_text, checked_local_path
+
+    workspace_path = checked_local_path(project_root or Path.home(), ".kote/WORKSPACE.md")
 
     date_str = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
     section = f"\n## Session Summary ({date_str})\n\n{summary}\n"
 
     if workspace_path.exists():
         existing = workspace_path.read_text(encoding="utf-8")
-        workspace_path.write_text(existing + section, encoding="utf-8")
+        atomic_write_text(workspace_path, existing + section)
     else:
         workspace_path.parent.mkdir(parents=True, exist_ok=True)
-        workspace_path.write_text(f"# KoteGuard Knowledge Base\n{section}", encoding="utf-8")
+        atomic_write_text(workspace_path, f"# KoteGuard Knowledge Base\n{section}")
     console.print(f"[green]✓ Summary appended to[/] {workspace_path}")
 
 
@@ -950,7 +1017,7 @@ def validate(
         typer.Option("--workspace", "-w", help="Path to WORKSPACE.md"),
     ] = None,
 ) -> None:
-    """Validate a PLAN.md (and optionally WORKSPACE.md) against the schema."""
+    """Parse and structurally check PLAN.md (and optionally WORKSPACE.md); warnings are advisory."""
     from koteguard.validation import validate_plan_file, validate_workspace_file
 
     plan_path = plan_file or Path.cwd() / "PLAN.md"
@@ -1124,7 +1191,7 @@ def android_update(
             raise ValueError("No skills found in repo. Check your connection.")
         for leaf_name, download_url in sorted(skill_refs):
             name = skill_name(leaf_name)
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
                 raise ValueError(f"Invalid skill name: {name!r}")
             if name.casefold() in {key.casefold() for key in downloads}:
                 raise ValueError(f"Duplicate skill name: {name!r}")
@@ -1193,31 +1260,29 @@ def android_update(
 
 @android_app.command("docs")
 def android_docs() -> None:
-    """Show Android Knowledge Base status and documentation links."""
+    """Show Android documentation reference links and local worktree context."""
     from koteguard.config import check_worktree_context
 
     table = Table(title="Android Documentation", show_header=True, header_style="bold cyan")
     table.add_column("Resource", style="bold")
     table.add_column("URL")
-    table.add_column("Status")
 
     docs = [
-        ("Android Developers", "https://developer.android.com", "online"),
-        ("Jetpack Compose", "https://developer.android.com/jetpack/compose", "online"),
-        ("Navigation 3", "https://developer.android.com/guide/navigation", "online"),
-        ("AGP Migration", "https://developer.android.com/build/migrate-to-declarative", "online"),
+        ("Android Developers", "https://developer.android.com"),
+        ("Jetpack Compose", "https://developer.android.com/jetpack/compose"),
+        ("Navigation 3", "https://developer.android.com/guide/navigation"),
+        ("AGP Migration", "https://developer.android.com/build/migrate-to-declarative"),
         (
             "Edge-to-Edge",
             "https://developer.android.com/develop/ui/views/layout/edge-to-edge",
-            "online",
         ),
     ]
 
-    for name, url, status in docs:
-        status_str = "[green]✓ available[/]" if status == "online" else "[red]✗ unavailable[/]"
-        table.add_row(name, url, status_str)
+    for name, url in docs:
+        table.add_row(name, url)
 
     console.print(table)
+    console.print("[dim]Reference links; availability has not been checked.[/]")
 
     in_worktree = check_worktree_context()
     if in_worktree:

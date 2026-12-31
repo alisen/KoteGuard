@@ -11,7 +11,7 @@ KoteGuard is in alpha. The latest release is the supported version. See [GitHub 
 
 ## Scope and limits
 
-KoteGuard separates an agent's work into a Git worktree and checks changes before acceptance. It is not an operating-system sandbox. Worktrees share Git metadata, and the tool does not enforce filesystem, process or network restrictions.
+KoteGuard prepares a separate Git worktree and performs Git-state checks before acceptance. Plan warnings are advisory; it does not enforce requirement coverage or a file allowlist, and it cannot verify that the agent follows the plan. It is not an operating-system sandbox. Worktrees share Git metadata, and the tool does not enforce filesystem, process or network restrictions.
 
 Missing local signing or configuration files may have placeholders. Files already tracked in Git, environment variables and credentials accessible to the agent are not protected by those placeholders. Copilot CLI deny-tool flags are not a security boundary.
 

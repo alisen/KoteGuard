@@ -6,7 +6,7 @@ applyTo: "**/*"
 
 > Follow these instructions for all files in this worktree. They are guidance, not an operating-system sandbox.
 
-## Deny-by-Default Rules
+## Agent guidance
 
 1. **No secrets in source code** - never hardcode API keys, tokens, passwords.
 2. **No git push** - humans review all changes before they leave this worktree.

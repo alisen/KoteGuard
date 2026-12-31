@@ -142,7 +142,9 @@ class Harness:
     def cli(self, repo: Path, *args: str, expected: int = 0) -> str:
         return invoke([str(self.kote), *args], repo, self.env, expected=expected)
 
-    def wizard(self, repo: Path, *flags: str, gate: str = "YES", skills=()) -> str:
+    def wizard(
+        self, repo: Path, *flags: str, gate: str = "YES", skills=(), agent_mode: str = "none"
+    ) -> str:
         answers = {
             "text": [
                 "Update screen",
@@ -156,11 +158,11 @@ class Harness:
             "select": [],
             "confirm": [],
             "gate": gate,
-            "no_launch": True,
+            "no_launch": agent_mode == "none",
         }
         env = self.env | {"KOTE_E2E_ANSWERS": json.dumps(answers)}
         return invoke(
-            [sys.executable, "-c", WIZARD, "prep", "--agent-mode", "none", *flags],
+            [sys.executable, "-c", WIZARD, "prep", "--agent-mode", agent_mode, *flags],
             repo,
             env,
         )

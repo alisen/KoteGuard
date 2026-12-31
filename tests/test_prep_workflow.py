@@ -142,6 +142,8 @@ def test_mixed_project_guides_saved_and_archived(project, monkeypatch):
     assert (root / "source.kt").read_text() == "updated"
     assert not (root / navigation).exists()
     assert list((root / ".kote/history").glob(f"*/generated/{navigation}"))
+    initial = next((root / ".kote/history").glob("*/initial-plan.md"))
+    assert "done: false" in initial.read_text(encoding="utf-8")
     assert not meta.worktree_path.exists()
 
 
@@ -211,3 +213,42 @@ def test_terminal_launch_failure_nonzero(project, monkeypatch):
     result = CliRunner().invoke(app, ["cli", meta.session_id])
     assert result.exit_code == 1
     assert "Terminal could not be opened" in result.output
+
+
+@pytest.mark.parametrize("name", ["PLAN.md", "TASK.md", ".kote/local.toml", ".kote/WORKSPACE.md"])
+def test_prep_refuses_reserved_tracked_paths_missing_from_worktree(project, monkeypatch, name):
+    root, home = project
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("original tracked content", encoding="utf-8")
+    with git.Repo(root) as repo:
+        repo.index.add([name])
+        repo.index.commit("Existing tracked reserved path")
+    path.unlink()
+    wizard(monkeypatch)
+    result = CliRunner().invoke(app, ["prep", "--agent-mode", "none"])
+    assert result.exit_code == 1, (result.output, result.exception)
+    assert "must be preserved" in result.output
+    assert not path.exists()
+    assert not home.exists()
+
+
+def test_prep_bare_repository_is_rejected(tmp_path):
+    root = tmp_path / "bare"
+    with git.Repo.init(root, bare=True):
+        result = CliRunner().invoke(app, ["prep", "--project", str(root), "--agent-mode", "none"])
+    assert result.exit_code == 1
+    assert "bare Git repository" in result.output
+
+
+def test_prep_without_commit_leaves_project_unchanged(project, monkeypatch):
+    _, home = project
+    root = home.parent / "empty-repo"
+    root.mkdir()
+    with git.Repo.init(root):
+        wizard(monkeypatch)
+        result = CliRunner().invoke(app, ["prep", "--project", str(root), "--agent-mode", "none"])
+    assert result.exit_code == 1
+    assert "initial commit" in result.output
+    assert not (root / ".kote").exists()
+    assert not home.exists()

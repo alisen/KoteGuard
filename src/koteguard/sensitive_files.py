@@ -123,28 +123,37 @@ class SensitiveFileHandler:
             matched = list(source_root.rglob(pattern))
 
             for real_file in matched:
+                if not real_file.is_file():
+                    continue
+                rel = real_file.relative_to(source_root)
+                stub_path = self._stub_path(rel)
                 try:
-                    rel = real_file.relative_to(source_root)
-                except ValueError:
-                    rel = Path(real_file.name)
-
-                stub_path = self.worktree_path / rel
-                if not stub_path.resolve().is_relative_to(self.worktree_path.resolve()):
-                    raise ValueError(f"Sensitive file path escapes worktree: {rel}")
-                if not stub_path.exists() and not stub_path.is_symlink():
-                    stub_path.parent.mkdir(parents=True, exist_ok=True)
-                    content = _STUB_CONTENT.get(stub_key, _DEFAULT_STUB)
-                    stub_path.write_text(content, encoding="utf-8")
-                    created.append(stub_path)
+                    self.create_stub(str(rel), stub_key)
+                except FileExistsError:
+                    # Preserve existing files and symlinks, including dangling links.
+                    continue
+                created.append(stub_path)
 
         return created
 
+    def _stub_path(self, relative_path: str | Path) -> Path:
+        rel = Path(relative_path)
+        if rel.is_absolute() or rel.drive or ".." in rel.parts or not rel.parts:
+            raise ValueError(f"Sensitive file path must stay in worktree: {relative_path}")
+        stub_path = self.worktree_path / rel
+        if not stub_path.resolve().is_relative_to(self.worktree_path.resolve()):
+            raise ValueError(f"Sensitive file path escapes worktree: {relative_path}")
+        return stub_path
+
     def create_stub(self, relative_path: str, stub_key: str = "") -> Path:
-        """Manually create a single stub file by relative path."""
-        stub_path = self.worktree_path / relative_path
+        """Create a new stub within the worktree without replacing existing files."""
+        stub_path = self._stub_path(relative_path)
+        if stub_path.exists() or stub_path.is_symlink():
+            raise FileExistsError(stub_path)
         stub_path.parent.mkdir(parents=True, exist_ok=True)
         content = _STUB_CONTENT.get(stub_key, _DEFAULT_STUB)
-        stub_path.write_text(content, encoding="utf-8")
+        with stub_path.open("x", encoding="utf-8") as file:
+            file.write(content)
         return stub_path
 
     def is_stub(self, path: Path) -> bool:

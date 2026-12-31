@@ -65,6 +65,25 @@ def main() -> None:
                 check=True,
                 timeout=240,
             )
+            recovery = [str(python), str(root / "tests/e2e_recovery.py")]
+            if os.name == "posix":
+                recovery.append("--posix-barriers")
+            subprocess.run(recovery, cwd=scratch, env=env, check=True, timeout=240)
+            for platform in ("android", "ios"):
+                subprocess.run(
+                    [str(python), str(root / "tests/e2e_mobile.py"), platform, "--fixture-only"],
+                    cwd=scratch,
+                    env=env,
+                    check=True,
+                    timeout=120,
+                )
+            subprocess.run(
+                [str(python), str(root / "tests/e2e_live_copilot.py"), "--fixture-only"],
+                cwd=scratch,
+                env=env,
+                check=True,
+                timeout=120,
+            )
 
 
 if __name__ == "__main__":

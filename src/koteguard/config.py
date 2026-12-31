@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,45 @@ AUDIT_LOG_PATH = KOTE_HOME / "audit.jsonl"
 
 # User-level cache for skills downloaded from github.com/android/skills
 ANDROID_SKILLS_CACHE_DIR = KOTE_HOME / "android-skills"
+
+
+def checked_local_path(root: Path, relative: str | Path) -> Path:
+    """Reject paths redirected outside local state or through symlinks."""
+    rel = Path(relative)
+    if rel.is_absolute() or rel.drive or ".." in rel.parts:
+        raise ValueError(f"Invalid local state path: {relative}")
+    path = root / rel
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Local state path escapes its root: {relative}")
+    if any(
+        (root / Path(*rel.parts[:index])).is_symlink() for index in range(1, len(rel.parts) + 1)
+    ):
+        raise ValueError(f"Symlinked local state path: {relative}")
+    return path
+
+
+def checked_session_path(root: Path, session_id: str, relative: str = "") -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", session_id):
+        raise ValueError("Invalid session ID")
+    return checked_local_path(root, Path(session_id) / relative)
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Replace a local state file only after the new contents are written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink: {path}")
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as file:
+            tmp = Path(file.name)
+            file.write(content)
+        tmp.replace(path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def _ensure_kote_home() -> None:
@@ -50,7 +91,7 @@ def save_global_config(cfg: GlobalConfig) -> None:
     _ensure_kote_home()
     data = cfg.model_dump(mode="json")
     data = {k: str(v) if isinstance(v, Path) else v for k, v in data.items()}
-    GLOBAL_CONFIG_PATH.write_text(tomli_w.dumps(data), encoding="utf-8")
+    atomic_write_text(GLOBAL_CONFIG_PATH, tomli_w.dumps(data))
 
 
 # ---------------------------------------------------------------------------
@@ -64,7 +105,7 @@ def project_kote_dir(project_root: Path) -> Path:
 
 def load_project_config(project_root: Path) -> ProjectLocalConfig:
     """Load per-project .kote/local.toml (git-ignored)."""
-    cfg_path = project_kote_dir(project_root) / "local.toml"
+    cfg_path = checked_local_path(project_root, ".kote/local.toml")
     if not cfg_path.exists():
         return ProjectLocalConfig()
     raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
@@ -73,10 +114,9 @@ def load_project_config(project_root: Path) -> ProjectLocalConfig:
 
 def save_project_config(project_root: Path, cfg: ProjectLocalConfig) -> None:
     """Persist per-project .kote/local.toml."""
-    kote_dir = project_kote_dir(project_root)
-    kote_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = checked_local_path(project_root, ".kote/local.toml")
     data = cfg.model_dump(mode="json", exclude_none=True)
-    (kote_dir / "local.toml").write_text(tomli_w.dumps(data), encoding="utf-8")
+    atomic_write_text(cfg_path, tomli_w.dumps(data))
 
 
 def ensure_project_gitignore(project_root: Path) -> None:
@@ -142,9 +182,9 @@ def read_audit_log() -> list[dict[str, Any]]:
 
 def append_session_audit(session_id: str, entry: dict[str, Any]) -> None:
     """Append an entry to the per-session audit.jsonl in sessions/{id}/logs/."""
-    session_logs_dir = SESSIONS_DIR / session_id / "logs"
+    session_logs_dir = checked_session_path(SESSIONS_DIR, session_id, "logs")
     session_logs_dir.mkdir(parents=True, exist_ok=True)
-    audit_path = session_logs_dir / "audit.jsonl"
+    audit_path = checked_session_path(SESSIONS_DIR, session_id, "logs/audit.jsonl")
     with audit_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry) + "\n")
 
@@ -154,7 +194,7 @@ def append_session_audit(session_id: str, entry: dict[str, Any]) -> None:
 
 def read_session_audit(session_id: str) -> list[dict[str, Any]]:
     """Return all per-session audit entries."""
-    audit_path = SESSIONS_DIR / session_id / "logs" / "audit.jsonl"
+    audit_path = checked_session_path(SESSIONS_DIR, session_id, "logs/audit.jsonl")
     if not audit_path.exists():
         return []
     entries: list[dict[str, Any]] = []

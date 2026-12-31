@@ -450,3 +450,78 @@ class TestWorktreeHistoryDir:
         assert ".kote" in str(history_dir)
         assert "history" in str(history_dir)
         assert "sess-abc" in str(history_dir)
+
+
+def test_history_retry_uses_distinct_paths(tmp_path):
+    from koteguard.worktree import WorktreeEngine
+
+    engine = WorktreeEngine(tmp_path)
+    assert engine._history_dir(tmp_path, "same-session") != engine._history_dir(
+        tmp_path, "same-session"
+    )
+
+
+def test_archive_rejects_nonregular_plan(tmp_path):
+    from koteguard.worktree import CleanupError, WorktreeEngine
+
+    root = tmp_path / "worktree"
+    root.mkdir()
+    (root / "PLAN.md").mkdir()
+    history = tmp_path / "history"
+    with pytest.raises(CleanupError):
+        WorktreeEngine(tmp_path)._archive_accept("fake", root, history)
+
+
+def test_archive_does_not_replace_existing_context(tmp_path):
+    from koteguard.worktree import WorktreeEngine
+
+    root = tmp_path / "worktree"
+    root.mkdir()
+    (root / "PLAN.md").write_text("new", encoding="utf-8")
+    history = tmp_path / "history"
+    history.mkdir()
+    (history / "PLAN.md").write_text("old", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        WorktreeEngine(tmp_path)._archive_accept("fake", root, history)
+    assert (history / "PLAN.md").read_text(encoding="utf-8") == "old"
+
+
+def test_required_context_missing_is_error(tmp_path):
+    from koteguard.worktree import WorktreeEngine
+
+    with patch("koteguard.worktree.SESSIONS_DIR", tmp_path / "sessions"):
+        with pytest.raises(FileNotFoundError):
+            WorktreeEngine(tmp_path).copy_context_files(
+                "test-session", {"PLAN.md": tmp_path / "missing"}, required={"PLAN.md"}
+            )
+
+
+def test_context_cannot_overwrite_saved_plan(tmp_path):
+    from koteguard.worktree import WorktreeEngine
+
+    src = tmp_path / "PLAN.md"
+    src.write_text("first", encoding="utf-8")
+    with patch("koteguard.worktree.SESSIONS_DIR", tmp_path / "sessions"):
+        engine = WorktreeEngine(tmp_path)
+        engine.copy_context_files("test-session", {"PLAN.md": src})
+        src.write_text("second", encoding="utf-8")
+        with pytest.raises(FileExistsError):
+            engine.copy_context_files("test-session", {"PLAN.md": src})
+    assert (tmp_path / "sessions/test-session/context/PLAN.md").read_text(
+        encoding="utf-8"
+    ) == "first"
+
+
+def test_context_source_must_stay_inside_worktree(tmp_path):
+    from koteguard.worktree import WorktreeEngine
+
+    root = tmp_path / "worktree"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("synthetic private data", encoding="utf-8")
+    with patch("koteguard.worktree.SESSIONS_DIR", tmp_path / "sessions"):
+        with pytest.raises(ValueError):
+            WorktreeEngine(tmp_path).copy_context_files(
+                "test-session", {"PLAN.md": outside}, source_root=root
+            )
+    assert not (tmp_path / "sessions/test-session/context/PLAN.md").exists()

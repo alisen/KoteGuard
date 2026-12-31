@@ -23,8 +23,17 @@ def _templates_dir() -> Path:
 
 def get_template(name: str) -> str:
     """Read a template file and return its contents."""
-    path = _templates_dir() / name
-    if not path.exists():
+    root = _templates_dir().resolve()
+    relative = Path(name)
+    path = root / relative
+    if (
+        relative.is_absolute()
+        or relative.drive
+        or ".." in relative.parts
+        or not path.resolve().is_relative_to(root)
+    ):
+        raise ValueError(f"Template name escapes bundled directory: {name}")
+    if not path.is_file():
         raise FileNotFoundError(f"Template not found: {name}")
     return path.read_text(encoding="utf-8")
 
@@ -36,10 +45,11 @@ def render_template(name: str, **kwargs: str) -> str:
 
 
 def write_template(name: str, dest: Path, **kwargs: str) -> Path:
-    """Render a template and write it to *dest*."""
+    """Render a new template to *dest*, without overwriting existing files."""
     content = render_template(name, **kwargs)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(content, encoding="utf-8")
+    with dest.open("x", encoding="utf-8") as file:
+        file.write(content)
     return dest
 
 
@@ -49,12 +59,16 @@ def list_templates() -> list[str]:
 
 
 def install_templates_to(target_dir: Path) -> list[Path]:
-    """Copy all bundled templates to *target_dir*."""
+    """Copy bundled templates, preserving existing files."""
     target_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for src in sorted(_templates_dir().iterdir()):
         if src.is_file():
             dest = target_dir / src.name
-            dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            try:
+                with dest.open("x", encoding="utf-8") as file:
+                    file.write(src.read_text(encoding="utf-8"))
+            except FileExistsError:
+                continue
             written.append(dest)
     return written

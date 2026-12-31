@@ -277,14 +277,16 @@ class TestCleanupCommand:
         assert result.exit_code == 1
         assert "--accept" in result.output or "Specify" in result.output
 
-    def test_cleanup_discard_no_sessions_exits_gracefully(self, tmp_path):
+    def test_cleanup_discard_no_sessions_exits_gracefully(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         empty = tmp_path / "empty_sessions"
         with patch("koteguard.worktree.SESSIONS_DIR", empty):
             result = runner.invoke(app, ["cleanup", "--discard"])
         assert result.exit_code == 0
         assert "No active sessions" in result.output
 
-    def test_cleanup_accept_no_sessions_exits_gracefully(self, tmp_path):
+    def test_cleanup_accept_no_sessions_exits_gracefully(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         empty = tmp_path / "empty_sessions"
         with patch("koteguard.worktree.SESSIONS_DIR", empty):
             result = runner.invoke(app, ["cleanup", "--accept"])
