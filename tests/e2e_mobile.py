@@ -37,14 +37,21 @@ def command(args: list[str], cwd: Path, *, timeout: int = 180, capture: bool = F
 
 def wait_for_sentinel(read, timeout: int = 30) -> None:
     end = time.monotonic() + timeout
+    last_error: OSError | subprocess.SubprocessError | None = None
     while time.monotonic() < end:
         try:
-            if read().strip() == "after":
+            value = read().strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            # The app may not have written its sentinel yet. Retry transient
+            # read failures, but retain the last cause if they persist.
+            last_error = exc
+        else:
+            if value == "after":
                 return
-        except (OSError, subprocess.SubprocessError):
-            pass
+            # A successful read with wrong content is not a read failure.
+            last_error = None
         time.sleep(1)
-    raise AssertionError("Application runtime sentinel absent or incorrect")
+    raise AssertionError("Application runtime sentinel absent or incorrect") from last_error
 
 
 def android(build: Path) -> None:
