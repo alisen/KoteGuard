@@ -65,14 +65,17 @@ def tools(sdk, version):
 
 
 def run(env):
+    command = (
+        'set -euo pipefail; source "$1"; command -v sdkmanager; command -v avdmanager; '
+        'sdkmanager --version; printf "%s\\n" "$JAVA_HOME" "$ANDROID_SDK_ROOT"'
+    )
     return subprocess.run(
         [
             bash_path(),
             "--noprofile",
             "--norc",
             "-c",
-            'set -euo pipefail; source "$1"; command -v sdkmanager; command -v avdmanager; '
-            'sdkmanager --version; printf "%s\\n" "$JAVA_HOME" "$ANDROID_SDK_ROOT"',
+            command,
             "fixture",
             shell_path(SCRIPT),
         ],
